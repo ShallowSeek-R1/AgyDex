@@ -4,7 +4,7 @@
 
 # AgyDex
 
-**风帆掌舵规划，船体稳健执行 —— 在 Google Antigravity 中无缝协同本地 OpenAI Codex**
+**风帆掌舵，船体航行 —— 在 Google Antigravity 中无缝协同本地 OpenAI Codex**
 
 <p>
   <img src="https://img.shields.io/badge/version-2.6.0-c65d3b?style=flat-square" alt="Version 2.6.0" />

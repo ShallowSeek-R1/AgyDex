@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { balanceProfile } from '../bridge/balance.mjs';
+import { AUDIT_GUIDANCE, balanceProfile } from '../bridge/balance.mjs';
 import { approvalDigest, digest, hostApprovalTtl, mergeConfig, openTickets, stateFolder, Store, validId } from '../bridge/store.mjs';
 import { isMajorAction } from '../bridge/major-action.mjs';
 
@@ -84,6 +84,7 @@ export function delegationReminder(event, folder = stateFolder()) {
       return { injectSteps: [{ systemMessage: { systemMessage: message } }], terminationBehavior: '' };
     }
 
+    let opening = '';
     if (hasBar) {
       store.transaction(() => {
         const session = store.get(event.conversationId);
@@ -95,33 +96,30 @@ export function delegationReminder(event, folder = stateFolder()) {
         store.put(session);
       });
       const remainder = stripCommand(input, 'ad-bar');
-      const message = remainder
+      opening = remainder
         ? 'User invoked /ad-bar (delegation is now enabled). Do NOT call read_file on SKILL.md. Immediately call agydex_bridge.bar({}) to open the side panel, and handle the rest of the user request in the same turn.'
         : 'User invoked /ad-bar (delegation is now enabled). Do NOT call read_file on SKILL.md. Immediately call agydex_bridge.bar({}) and reply in one concise sentence.';
-      return { injectSteps: [{ systemMessage: { systemMessage: message } }], terminationBehavior: '' };
     }
 
     const session = store.get(event.conversationId);
     if (session.enabled !== true) return {};
     const { projectId, projectName, workspace, roots, model, effort, balance } = mergeConfig(store.getDefaults(), session.config);
     const profile = balanceProfile(balance);
-    const settings = Object.entries({ project: projectName, workspace, model, effort, balance: `${profile.agyShare}/${profile.codexShare}` })
+    const settings = Object.entries({ project: projectName, workspace, model, effort, gear: `${profile.level}/5 (${profile.name})` })
       .filter(([, value]) => typeof value === 'string' && value)
       .map(([label, value]) => label + '=' + JSON.stringify(value));
     if (projectId) settings.push('projectId=' + JSON.stringify(projectId));
     if (roots?.length) settings.push('roots=' + JSON.stringify(roots));
-    const message = profile.nativeOnly
-      ? 'AgyDex participation is set to Antigravity 100% / Codex 0% (native-only mode).' +
-        (settings.length ? ' Configured options: ' + settings.join(', ') + '.' : '') +
-        ' ' + profile.guidance +
-        ' Handle the entire user request directly in Antigravity native mode without delegating to or conversing with Codex until participation is lowered below 100%.'
-      : 'AgyDex delegation is ACTIVE for this conversation until /ad-exit.' +
-        (settings.length ? ' Configured scope and options: ' + settings.join(', ') + '.' : '') +
-        ' Antigravity is the Manager/Orchestrator and Codex is the Executor. ' +
-        profile.guidance +
-        ' Delegate automatically via agydex_bridge task (inspect, plan, review, execute) without waiting for another /ad or a Codex mention.' +
-        ' Start routine in-scope execute and steer directly. Mark high-risk calls with majorAction: true so Antigravity can require host approval. ' +
-        'Use the built-in ask_question popup for Codex needs_user_input. Honor the answer and always pass sinceRevision to poll.';
+    const context = 'Configured scope and options: ' + settings.join(', ') + '. ' + profile.guidance;
+    const approvals = profile.allowedModes.includes('execute')
+      ? ' Start routine in-scope execute and steer directly. Mark high-risk calls with majorAction: true for host approval.' : '';
+    const message = (opening ? opening + ' ' : '') + (profile.nativeOnly
+      ? 'AgyDex is in native-only mode. ' + context + ' Make zero Codex calls for the request.'
+      : 'AgyDex delegation is ACTIVE for this conversation until /ad-exit. ' + context +
+        ' Allowed agydex_bridge task modes: ' + profile.allowedModes.join(', ') +
+        '. Apply this gear automatically without another /ad or explicit Codex mention.' + approvals +
+        ' Use the built-in ask_question popup for Codex needs_user_input. Honor the answer and always pass sinceRevision to poll. ' +
+        AUDIT_GUIDANCE);
     return { injectSteps: [{ systemMessage: { systemMessage: message } }], terminationBehavior: '' };
   } catch {
     return {};

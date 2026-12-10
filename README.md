@@ -7,7 +7,7 @@
 **风帆掌舵规划，船体稳健执行 —— 在 Google Antigravity 中无缝协同本地 OpenAI Codex**
 
 <p>
-  <img src="https://img.shields.io/badge/version-2.5.0-c65d3b?style=flat-square" alt="Version 2.5.0" />
+  <img src="https://img.shields.io/badge/version-2.6.0-c65d3b?style=flat-square" alt="Version 2.6.0" />
   <img src="https://img.shields.io/badge/Antigravity-%E2%89%A52.34-3b6e8c?style=flat-square" alt="Antigravity >= 2.34" />
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A522.13-267352?style=flat-square" alt="Node.js >= 22.13" />
   <img src="https://img.shields.io/badge/license-MIT-30364e?style=flat-square" alt="MIT License" />
@@ -24,7 +24,7 @@
 **AgyDex** 是一款简洁、轻量化的 **Google Antigravity** 协同插件，将 Antigravity 的对话编排与规划能力（风帆）与本地 **OpenAI Codex App Server** 的深度代码执行、原生沙箱与代码审计能力（船体）无缝衔接在一起。
 
 - **按对话显式开启**：每个新对话默认关闭委派，不干扰日常原生使用；调用 `/ad-bar`、`/ad`、`/ad-plan` 或 `/ad-schedule` 才激活当前会话，随时 `/ad-exit` 秒切回 Antigravity 原生模式。
-- **动态调节参与度（5%–100%）**：根据两边模型剩余额度实时拖动滑块，自由在「Codex 全面承接」与「Antigravity 原生全权接管（Codex 零执行、零对话）」之间切换。
+- **五档参与度**：在「全权、均衡、执审、仅审、原生」之间切换，默认「均衡」。
 - **零侵入原生能力**：可写任务完整继承你本机 `~/.codex/config.toml` 的原生沙箱、权限档、登录态与工具链；只读规划/调研/代码审查则自动隔离外部 MCP、插件与 Apps。
 
 ---
@@ -36,12 +36,12 @@
     <td align="center" width="50%">
       <img src="docs/images/panel-light.png" alt="AgyDex 浅色模式侧边面板" />
       <br />
-      <sub><b>浅色模式</b> · 平衡态（50% / 50%）· 四项 Antigravity + 双窗口 Codex 配额圆环</sub>
+      <sub><b>浅色模式</b> · 2 均衡 · 四项 Antigravity + 双窗口 Codex 示例额度</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/images/panel-dark.png" alt="AgyDex 深色模式侧边面板" />
       <br />
-      <sub><b>深色模式</b> · 原生全权接管（100% / 0%，Codex 完全静默）· 对话式协作流</sub>
+      <sub><b>深色模式</b> · 4 仅审 · 示例协作流</sub>
     </td>
   </tr>
 </table>
@@ -52,7 +52,8 @@
 
 | 模块 | 核心特性 |
 | --- | --- |
-| **参与度控制（5%–100%）** | 拖动对波进度条实时调整分工：**最左侧（5%–10%）** Antigravity 仅承担最低限度对话与中转，Codex 承接全部调研/编码/测试；**中间（50%）** 风帆规划 + 船体执行；**最右侧（100% / 0%）** 桥接与 Hook 双重硬拦截，Codex 不执行任何操作、不接受委派也不对话，由 Antigravity 纯原生全权控制。 |
+| **五档参与度** | **1 全权**：Antigravity 负责对话、审批与审计分诊，Codex 承接其余工作。**2 均衡**：Antigravity 规划管理，Codex 执行审计。**3 执审**：Codex 仅执行与审计。**4 仅审**：Codex 仅提供只读审计。**5 原生**：Antigravity 独立完成任务。桥接层强制执行各档限制。 |
+| **审计分诊** | 复杂任务可先审方案，实质变更后做独立审计。Antigravity 核实发现，合并修复有效问题并说明误报；仅在原审计发现需实质修复的 P0/P1 时复审一次。问答、只读查询和琐碎修改跳过审计。 |
 | **双端额度与遥测** | 统一环形配额视图，同时展示 **Antigravity 四项配额**（`Gemini 周`、`Gemini 5h`、`Claude·GPT 周`、`Claude·GPT 5h`）与 **Codex 双窗口配额**（`5 小时`、`每周`），附带实时倒计时与 Token / 缓存命中率 / 上下文占比统计。 |
 | **对话式协作流** | 在侧栏下半部分以 AGY / CDX 气泡形式实时记录每次委派、模型、推理强度、消耗 Token 与执行状态；支持 **收起顶栏** 放大浏览区域，并支持 **默认配置 / 返回对话** 一键切换。 |
 | **原生权限与只读隔离** | 可写任务（`execute`）完整保留本机 Codex 的权限配置档（`default_permissions`）、沙箱策略和审批流；只读任务（`plan` / `inspect` / `review`）强制 `read-only` 沙箱并禁用已配置的 MCP servers、插件和 Apps，切回可写前自动解除订阅以完整恢复原生工具链。 |
@@ -77,9 +78,9 @@
 ```text
 请帮我安装 GitHub 仓库 https://github.com/ShallowSeek-R1/AgyDex.git 中的 AgyDex 插件，步骤如下：
 1. 检查本机 Node.js 版本（需 >= 22.13）以及 codex CLI 是否可用；
-2. 将该仓库克隆到本地临时目录，并对 ./plugin 运行 `agy plugin validate ./plugin --strict` 进行严格校验；
-3. 校验通过后执行 `agy plugin install ./plugin` 完成安装（若 CLI 不可用，则将 ./plugin 目录完整复制到 ~/.gemini/config/plugins/agydex/）；
-4. 用 `agy plugin list` 核实安装结果并清理临时克隆目录，全程不要修改我的 ~/.codex/config.toml 或 ~/.gemini/config/config.json；
+2. 将该仓库克隆到本地临时目录。若 agy CLI 可用，先运行 `agy plugin validate ./plugin --strict`；
+3. 优先用 `agy plugin install ./plugin` 安装。若安装命令不可用，将 ./plugin 的内容复制到 ~/.gemini/config/plugins/agydex/，确保清单直接位于 ~/.gemini/config/plugins/agydex/plugin.json；
+4. 若 agy CLI 可用，用 `agy plugin list` 核实安装；否则直接检查清单位置。清理临时克隆目录，全程不要修改 ~/.codex/config.toml 或 ~/.gemini/config/config.json；
 5. 完成后告诉我结果，并提醒我刷新 MCP Servers 中的 agydex_bridge（或重启 Antigravity）以生效。
 ```
 
@@ -142,8 +143,9 @@ agy plugin list
 
 ### 示例 2：根据额度动态调节参与度
 
-- **Antigravity 额度紧张 / Codex 额度充裕**：把 **参与度** 滑块拖向最左侧（`5% / 95%`），Antigravity 仅保留最低限度对话与指令转发，几乎全部代码阅读、检索、改动和验证都交由 Codex。
-- **Codex 额度耗尽 / 想临时纯原生处理**：把 **参与度** 滑块拖到最右侧（`100% / 0%`），Codex 会立即停止运行并被桥接层硬拦截，不接受任何任务或对话，整个会话切换为 Antigravity 100% 原生控制；随时把滑块左移即可恢复协同。
+- **Antigravity 额度紧张**：选择 **1 全权**，把代码阅读、检索、规划、改动和验证交给 Codex。
+- **只需要 Codex 提供第二意见**：选择 **4 仅审**，由 Antigravity 原生实现并核实审计发现。
+- **暂时完全使用原生工具**：选择 **5 原生**。桥接会请求中止活动回合，并拦截新的 Codex 委派。
 
 ### 示例 3：复杂需求先规划再执行
 
@@ -152,8 +154,8 @@ agy plugin list
 ```
 
 1. Antigravity 与你对齐目标与约束（纯只读）。
-2. Codex 在隔离外部 MCP/插件的只读沙箱中调用原生 `Plan` 生成可执行方案；如遇设计分歧，会通过 Antigravity 内置 `ask_question` 弹窗向你确认。
-3. 方案确认后，只需回复「按计划开始实施」，即可在同一对话无缝进入可写执行并运行 `review` 代码审计。
+2. 第 1–2 档可由 Codex 在隔离 MCP、插件和 Apps 的只读沙箱中规划，第 3–5 档由 Antigravity 原生规划。第 1–4 档可对复杂方案发起独立只读审计。
+3. 确认方案后，回复「按计划开始实施」。Antigravity 按当前档位安排实现、验证及审计。
 
 ### 示例 4：秒切回原生模式
 

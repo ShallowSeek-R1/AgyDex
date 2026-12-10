@@ -119,7 +119,7 @@ export function makeServer({ rpc, codex, store, tickets, html, quota }) {
           const entrypoints = extensions['com.google.antigravity/ui']?.entrypoints ?? [];
           host.auxPane = entrypoints.includes('aux_pane');
           result = {
-            protocolVersion, serverInfo: { name: 'AgyDex', version: '2.5.0' },
+            protocolVersion, serverInfo: { name: 'AgyDex', version: '2.6.0' },
             capabilities: { tools: {}, resources: {} },
           };
           break;

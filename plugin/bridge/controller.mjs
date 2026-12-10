@@ -7,7 +7,7 @@ import { approvalDigest, canonical, digest, inside, key, mergeConfig, scopeKey, 
 import { workspaces, mountedProjects, selected, checkThread, modelCatalog, projectCatalog, validateModel, threadOptions, checkReadyThread } from './policy.mjs';
 import { AntigravityUsage, codexUsage, Quota } from './quota.mjs';
 import { isMajorAction } from './major-action.mjs';
-import { balanceProfile, isNativeOnly, normalizeBalance } from './balance.mjs';
+import { balanceProfile, isNativeOnly, isRunAllowed, normalizeBalance } from './balance.mjs';
 
 const activating = { delegate: 'ad', plan: 'ad-plan', schedule: 'ad-schedule' };
 const maxPrompt = 12_000;
@@ -104,8 +104,21 @@ export class Controller {
     return mergeConfig(this.store.getDefaults(), session.config);
   }
 
-  assertCodexActive(config) {
-    if (isNativeOnly(config?.balance)) throw Error(nativeOnlyError);
+  assertRunAllowed(balance, mode) {
+    if (isRunAllowed(balance, mode)) return;
+    if (isNativeOnly(balance)) throw Error(nativeOnlyError);
+    const profile = balanceProfile(balance);
+    const allowed = profile.allowedModes.join(', ');
+    throw Error(`Participation gear ${profile.level} does not allow ${mode}. Codex task modes: ${allowed}.`);
+  }
+
+  stopDisallowedRuns(owner) {
+    for (const run of this.store.active()) {
+      if (owner !== undefined && run.owner !== owner) continue;
+      if (!isRunAllowed(this.effectiveConfig(this.store.get(run.owner)).balance, run.mode)) {
+        void this.stopRun(run).catch(() => {});
+      }
+    }
   }
 
   async resolveScope(ticket, session, { loadCatalog = true } = {}) {
@@ -137,8 +150,16 @@ export class Controller {
     const { owner, command } = ticket;
     const mode = args.mode ?? 'bar';
     if (mode !== 'bar' && command !== activating[mode]) throw Error('Use /' + activating[mode] + ' in this Antigravity conversation.');
-    const scope = mode !== 'bar' && (args.projectId !== undefined || args.workspace !== undefined)
-      ? await this.explicitScope(args) : null;
+    let scope;
+    if (mode !== 'bar') {
+      const nativeOnly = isNativeOnly(this.effectiveConfig(this.store.get(owner)).balance);
+      const hasExplicitScope = args.projectId !== undefined || args.workspace !== undefined;
+      if (hasExplicitScope && (!nativeOnly || this.codexProjects?.some(project => project.id === args.projectId))) {
+        scope = await this.explicitScope(args);
+      } else if (args.workspace !== undefined) {
+        scope = { workspace: canonical(args.workspace) };
+      }
+    }
     const session = this.change(owner, state => {
       if (mode === 'bar') {
         if (!state.enabled && command !== 'ad-bar') throw Error('Open the panel with /ad-bar.');
@@ -160,13 +181,17 @@ export class Controller {
       }
     });
     if (mode !== 'bar') {
-      const { cwd, config } = await this.resolveScope(ticket, session);
+      const effective = this.effectiveConfig(session);
+      const profile = balanceProfile(effective.balance);
+      const { cwd, config } = profile.nativeOnly
+        ? await this.resolveScope(ticket, session, { loadCatalog: false }).catch(() => ({ cwd: effective.workspace, config: effective }))
+        : await this.resolveScope(ticket, session);
       return {
         enabled: session.enabled, workspace: cwd,
         project: config.projectId ? { id: config.projectId, name: config.projectName, roots: config.roots } : null,
         projects: mountedProjects(ticket, this.codexProjects),
         workspaces: workspaces(ticket, [cwd, ...(this.projects ?? [])]),
-        config,
+        config, balanceProfile: profile,
       };
     }
     const payload = await this.settings(ticket, { action: 'view' }, { background: host.ui });
@@ -269,10 +294,7 @@ export class Controller {
         session.enabled = true;
         session.intent = session.intent || 'delegate';
       });
-      if (isNativeOnly(this.effectiveConfig(this.store.get(ticket.owner)).balance)) {
-        const active = this.store.active().find(run => run.owner === ticket.owner);
-        if (active) void this.stopRun(active).catch(() => {});
-      }
+      if (args.balance !== undefined) this.stopDisallowedRuns(ticket.owner);
     }
     const load = !saving && args.action !== 'peek' &&
       (args.refreshQuota === true || loadWhenDisabled || (hasConversation && this.store.get(ticket.owner).enabled));
@@ -354,17 +376,16 @@ export class Controller {
         if (updatingModel && (defaults.model || defaults.effort)) this.resolveModel(models, defaults.model, defaults.effort);
         this.store.setDefaults(defaults);
       });
+      if (updates.balance !== undefined) this.stopDisallowedRuns();
       result = { status: 'defaults_saved' };
     } else if (action === 'set_balance') {
       const balance = normalizeBalance(args.balance);
       if (args.scope === 'defaults' || ticket.hasConversation === false) {
         this.store.transaction(() => this.store.setDefaults({ ...this.store.getDefaults(), balance }));
+        this.stopDisallowedRuns();
       } else {
         this.change(ticket.owner, state => { state.config = { ...state.config, balance }; });
-        if (isNativeOnly(balance)) {
-          const active = this.store.active().find(run => run.owner === ticket.owner);
-          if (active) void this.stopRun(active).catch(() => {});
-        }
+        this.stopDisallowedRuns(ticket.owner);
       }
       result = { status: 'balance_updated', balance };
     } else if (action === 'interrupt') {
@@ -384,23 +405,28 @@ export class Controller {
     return action === 'view' && args.revision === revision ? { unchanged: true } : { ...state, ...result, revision };
   }
 
-  async readThread(threadId) {
+  async readThread(threadId, requestOptions) {
     if (!validId(threadId)) throw Error('Enter a Codex thread ID.');
-    const result = await this.codex.request('thread/read', { threadId, includeTurns: false });
+    const result = await this.codex.request('thread/read', { threadId, includeTurns: false }, requestOptions);
     if (result.thread?.id !== threadId) throw Error('Codex did not return the requested thread.');
     return result.thread;
   }
 
   async legacy(ticket, args) {
     const session = this.store.get(ticket.owner);
-    if (!session.enabled || session.intent !== 'delegate') throw Error('Start with /ad 继续旧任务.');
-    if (args.action !== 'clear') this.assertCodexActive(this.effectiveConfig(session));
-    const { cwd, config, effective } = await this.resolveScope(ticket, session);
+    if (!session.enabled) throw Error('Enable AgyDex before managing a Codex thread.');
     if (args.action === 'clear') {
-      this.ensureSame(ticket, session, cwd, effective);
-      this.change(ticket.owner, state => { state.binding = undefined; });
+      this.change(ticket.owner, state => {
+        delete state.binding;
+        state.bindingRevision = (state.bindingRevision ?? 0) + 1;
+      });
       return { status: 'cleared' };
     }
+    this.assertRunAllowed(this.effectiveConfig(session).balance, 'legacy');
+    if (session.intent !== 'delegate') throw Error('Use /ad and request to continue the existing task.');
+    const { cwd, config, effective } = await this.resolveScope(ticket, session);
+    this.ensureSame(ticket, session, cwd, effective);
+    const requestOptions = { beforeSend: () => this.ensureSame(ticket, session, cwd, effective) };
     const id = args.threadId;
     const projectId = config.projectId || null;
     const projectRoots = config.roots;
@@ -408,7 +434,8 @@ export class Controller {
       const query = projectId
         ? { projectId, limit: 20, sourceKinds: ['appServer', 'vscode', 'unknown', 'cli', 'exec'] }
         : { cwd, limit: 20, sourceKinds: ['appServer', 'vscode', 'unknown', 'cli', 'exec'] };
-      const page = await this.codex.request('thread/list', query);
+      const page = await this.codex.request('thread/list', query, requestOptions);
+      this.ensureSame(ticket, session, cwd, effective);
       const choices = (page.data ?? []).filter(thread => {
         try {
           if (!validId(thread.id)) return false;
@@ -422,7 +449,7 @@ export class Controller {
         candidates: choices.map(thread => ({ id: thread.id, name: thread.name || 'Codex 会话', cwd: thread.cwd })),
       };
     }
-    const thread = await this.readThread(id);
+    const thread = await this.readThread(id, requestOptions);
     checkThread(thread, cwd, projectId, projectRoots);
     this.ensureSame(ticket, session, cwd, effective);
     this.change(ticket.owner, state => {
@@ -437,9 +464,9 @@ export class Controller {
     const session = this.store.get(ticket.owner);
     if (!session.enabled) throw Error('Enable AgyDex before starting a task.');
     if (session.schedule?.status === 'running') throw Error('The current schedule round owns this conversation.');
-    this.assertCodexActive(this.effectiveConfig(session));
     const mode = args.mode ?? 'execute';
     if (!['plan', 'execute', 'inspect', 'review'].includes(mode)) throw Error('Unknown task mode.');
+    this.assertRunAllowed(this.effectiveConfig(session).balance, mode);
     const { cwd, config, effective } = await this.resolveScope(ticket, session);
     const { roots, projectId, projectName, model, effort } = config;
     const images = localImages(args.imagePaths, roots);
@@ -484,24 +511,25 @@ export class Controller {
   live(run) {
     const session = this.store.get(run.owner);
     return !run.cancelled && session.enabled && session.generation === run.generation &&
-      !isNativeOnly(this.effectiveConfig(session).balance) &&
+      isRunAllowed(this.effectiveConfig(session).balance, run.mode) &&
       (!run.scheduleId || (session.schedule?.id === run.scheduleId && session.schedule.status === 'running'));
   }
 
   record(run) {
     const { id, owner, cwd, status, threadId, turnId, write, generation, mode, submitted, scheduleId,
-      baselineTurnId, inputDigest, workerPid, nativePlan, error, model, effort, bindingRevision, phase, changedFilesCount, usage } = run;
+      baselineTurnId, inputDigest, reviewFallback, workerPid, nativePlan, error, model, effort, bindingRevision, phase, changedFilesCount, usage } = run;
     return { id, owner, cwd, roots: run.roots, status, threadId, turnId, write, generation, mode, submitted, scheduleId,
-      baselineTurnId, inputDigest, workerPid, nativePlan, error, model, effort, bindingRevision, phase, changedFilesCount, usage, pid: process.pid };
+      baselineTurnId, inputDigest, reviewFallback, workerPid, nativePlan, error, model, effort, bindingRevision, phase, changedFilesCount, usage, pid: process.pid };
   }
 
   async start(session, options) {
     const config = options.scheduleId ? session.config : this.effectiveConfig(session);
-    this.assertCodexActive(config);
+    this.assertRunAllowed(this.effectiveConfig(this.store.get(session.id)).balance, options.mode);
     const saved = this.store.active().find(entry => entry.owner === session.id);
     const previous = this.current.get(session.id);
     if (saved && (!previous || previous.status === 'unverified')) {
       await this.reconcile(saved, previous?.id === saved.id ? previous : undefined);
+      this.assertRunAllowed(this.effectiveConfig(this.store.get(session.id)).balance, options.mode);
     }
     const run = {
       id: randomUUID(), owner: session.id, generation: session.generation, status: 'starting', startedAt: this.now(),
@@ -510,8 +538,16 @@ export class Controller {
     };
     this.store.reserve(this.record(run), session.generation);
     this.current.set(run.owner, run);
+    const assertLive = () => {
+      if (!this.live(run)) throw Error('Delegation stopped before submitting the Codex turn.');
+      if (!run.scheduleId && this.store.get(run.owner).bindingRevision !== run.bindingRevision) {
+        throw Error('Codex scope changed before the turn started.');
+      }
+    };
+    const threadGuard = { beforeSend: assertLive };
     try {
       await this.refreshRoute(run.id);
+      assertLive();
       await this.codex.verifyWorkspace();
       const autoFallback = this.codex.endpointMode === 'official_fallback' && !run.requestedModel;
       if (autoFallback || run.requestedModel || run.requestedEffort) {
@@ -520,16 +556,16 @@ export class Controller {
       }
       const options = await threadOptions(this.codex, run);
       const originalThreadId = run.threadId;
-      if (run.threadId) checkThread(await this.readThread(run.threadId), run.cwd, run.projectId, run.roots);
-      if (!this.live(run)) throw Error('Delegation stopped before starting Codex.');
+      assertLive();
+      if (originalThreadId) checkThread(await this.readThread(originalThreadId, threadGuard), run.cwd, run.projectId, run.roots);
       // A subscribed thread can retain its earlier MCP tools even when the resume config changes.
-      if (originalThreadId) await this.codex.request('thread/unsubscribe', { threadId: originalThreadId });
+      if (originalThreadId) await this.codex.request('thread/unsubscribe', { threadId: originalThreadId }, threadGuard);
 
       const response = run.threadId
-        ? await this.codex.request('thread/resume', { threadId: run.threadId, excludeTurns: true, ...options })
+        ? await this.codex.request('thread/resume', { threadId: run.threadId, excludeTurns: true, ...options }, threadGuard)
         : await this.codex.request('thread/start', {
           ...options, ...(run.projectId ? { projectId: run.projectId } : {}),
-        });
+        }, threadGuard);
       await checkReadyThread(this.codex, response, run, options);
       run.threadId = response.thread?.id;
       if (!validId(run.threadId) || (originalThreadId && run.threadId !== originalThreadId)) {
@@ -555,6 +591,7 @@ export class Controller {
 
       this.change(run.owner, state => {
         if (!state.enabled || state.generation !== run.generation || run.cancelled) throw Error('Delegation stopped before starting Codex.');
+        this.assertRunAllowed(this.effectiveConfig(state).balance, run.mode);
         if (!run.scheduleId && state.bindingRevision !== run.bindingRevision) throw Error('Codex scope changed before the turn started.');
         if (run.scheduleId) {
           if (state.schedule?.id !== run.scheduleId || state.schedule.status !== 'running' || run.cancelled) {
@@ -567,7 +604,7 @@ export class Controller {
         timeline(state, 'Antigravity', run.prompt, this.now(), timelineRun(run));
       });
       this.turns.attach(run);
-      const input = [{ type: 'text', text: (run.mode === 'plan'
+      let input = [{ type: 'text', text: (run.mode === 'plan'
         ? 'Develop a decision-complete read-only plan. Do not implement it.\n\n' : '') + run.prompt },
         ...(run.images ?? []).map(file => ({ type: 'localImage', path: file }))];
       run.inputDigest = digest(input);
@@ -576,21 +613,46 @@ export class Controller {
       this.store.update(this.record(run));
       const requestOptions = {
         timeout: 15_000,
+        beforeSend: assertLive,
         onLateResult: reply => {
           if (run.finished) return;
           try { this.turns.acknowledge(run, reply.turn); } catch { return; }
           if (!this.live(run)) this.interrupt(run).catch(() => {});
         },
       };
-      const reply = run.reviewTarget ? await this.codex.request('review/start', {
-        threadId: run.threadId, target: run.reviewTarget, delivery: 'inline',
-      }, requestOptions) : await this.codex.request('turn/start', {
+      const startTurn = sandboxPolicy => this.codex.request('turn/start', {
         threadId: run.threadId, cwd: run.cwd, model: run.requestedModel, effort: run.requestedEffort,
         ...(options.approvalPolicy !== undefined ? { approvalPolicy: options.approvalPolicy } : {}),
         ...(options.permissions ? { permissions: options.permissions } : {}),
+        ...(sandboxPolicy ? { sandboxPolicy } : {}),
         collaborationMode, clientUserMessageId: run.id, input,
         outputSchema: run.outputSchema,
       }, requestOptions);
+      let reply;
+      if (run.reviewTarget) {
+        try {
+          reply = await this.codex.request('review/start', {
+            threadId: run.threadId, target: run.reviewTarget, delivery: 'inline',
+          }, requestOptions);
+        } catch (error) {
+          if (run.turnId || error.uncertain || !reviewUnavailable(error)) throw error;
+          assertLive();
+          const audit = run.reviewTarget.type === 'uncommittedChanges'
+            ? 'Inspect uncommitted Git changes first (for example with git status and git diff) and audit only those changes for concrete correctness issues. ' +
+              'If this is a Git repository with no uncommitted changes, report that clearly. If this directory is not a Git repository, audit the workspace for concrete correctness issues.'
+            : run.prompt;
+          run.reviewTarget = undefined;
+          run.reviewFallback = true;
+          input = [{ type: 'text', text: 'Perform an independent read-only audit in this workspace. ' +
+            'Inspect relevant files and available change evidence without editing files or running commands that write to disk. ' +
+            'Report prioritized findings with file locations and evidence.\n\n' + audit }];
+          run.inputDigest = digest(input);
+          this.store.update(this.record(run));
+          reply = await startTurn({ type: 'readOnly' });
+        }
+      } else {
+        reply = await startTurn();
+      }
       this.turns.acknowledge(run, reply.turn);
       if (!this.live(run)) await this.interrupt(run);
       return this.turns.snapshot(run);
@@ -686,7 +748,9 @@ export class Controller {
         const baseline = run.baselineTurnId === null ? turns.length : turns.findIndex(turn => turn.id === run.baselineTurnId);
         const matches = run.turnId ? turns.filter(turn => turn.id === run.turnId) : baseline < 0 ? [] :
           turns.slice(0, baseline).filter(turn => turn.items?.some(item => {
-            if (run.mode === 'review') return item.type === 'enteredReviewMode' || item.type === 'exitedReviewMode';
+            if (run.mode === 'review' && !run.reviewFallback) {
+              return item.type === 'enteredReviewMode' || item.type === 'exitedReviewMode';
+            }
             if (item.type !== 'userMessage' || !Array.isArray(item.content)) return false;
             const shape = item.content.map(value => value.type === 'text' ? { type: 'text', text: value.text } :
               value.type === 'localImage' ? { type: 'localImage', path: value.path } : { type: value.type });
@@ -728,7 +792,8 @@ export class Controller {
 
   async steer(ticket, args) {
     const session = this.store.get(ticket.owner);
-    this.assertCodexActive(this.effectiveConfig(session));
+    const assertAllowed = () => this.assertRunAllowed(this.effectiveConfig(this.store.get(ticket.owner)).balance, 'steer');
+    assertAllowed();
     const run = this.current.get(ticket.owner);
     if (!run || run.id !== args.runId || !this.live(run) ||
         run.status !== 'running' || !run.turnId || run.scheduleId) {
@@ -741,7 +806,12 @@ export class Controller {
         '补充给当前 Codex 回合\n工作区：' + run.cwd + '\n\n' + text);
       if (confirmation) return confirmation;
     }
-    await this.codex.request('turn/steer', { threadId: run.threadId, expectedTurnId: turnId, input: [{ type: 'text', text }] });
+    await this.codex.request('turn/steer', { threadId: run.threadId, expectedTurnId: turnId, input: [{ type: 'text', text }] }, {
+      beforeSend: () => {
+        assertAllowed();
+        if (!this.live(run) || run.status !== 'running' || run.turnId !== turnId) throw Error('This Codex turn is no longer steerable.');
+      },
+    });
     this.change(run.owner, state => timeline(state, 'Antigravity', text, this.now(), { ...timelineRun(run), kind: 'steer' }));
     return { id: run.id, turnId, status: 'steered' };
   }
@@ -855,6 +925,14 @@ export class Controller {
       }
     }
   }
+}
+
+function reviewUnavailable(error) {
+  const message = error.message || '';
+  if ([401, 403, 429].includes(error.code) ||
+      /authenticat|unauthori[sz]ed|forbidden|credential|sign[ -]?in|api[- _]?key|rate[- ]?limit|too many requests|quota|\bmodel\b/i.test(message)) return false;
+  return error.code === -32601 ||
+    /not (?:a |in a )?git|git repository.*(?:not found|required)|requires? (?:a )?git repository|review.*(?:unsupported|not supported)|method not found|no uncommitted|uncommitted.*(?:unsupported|not supported|unavailable)/i.test(message);
 }
 
 function processStopped(pid) {

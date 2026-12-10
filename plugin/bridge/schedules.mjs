@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { isNativeOnly } from './balance.mjs';
+import { balanceBlockReason } from './balance.mjs';
 import { selected } from './policy.mjs';
 import { digest, key, validId } from './store.mjs';
 
@@ -71,7 +71,9 @@ export class Schedules {
     let session = c.store.get(owner);
     if (!session.enabled) throw Error('This AgyDex conversation is not enabled.');
     if (ticket.hostApproved === true && args.action !== 'create') throw Error('The schedule action differs from the approved operation.');
-    if (['status', 'result', 'resume'].includes(args.action) && session.schedule) {
+    if (['create', 'resume'].includes(args.action)) c.assertRunAllowed(c.effectiveConfig(session).balance, 'schedule');
+    if (['status', 'result', 'resume'].includes(args.action) && session.schedule &&
+        !balanceBlockReason(c.effectiveConfig(session).balance)) {
       await this.recover(owner, session.schedule);
       session = c.store.get(owner);
     }
@@ -80,7 +82,6 @@ export class Schedules {
       case 'create': {
         if (session.intent !== 'schedule') throw Error('Use /ad-schedule to authorize a timer.');
         if (needsWork(existing)) throw Error('This conversation already has a schedule. Cancel it before creating another.');
-        c.assertCodexActive(c.effectiveConfig(session));
         const { cwd, config, effective } = await c.resolveScope(ticket, session);
         const interval = args.intervalSeconds ?? 300;
         const maxRounds = args.maxRounds ?? defaultRounds;
@@ -105,6 +106,7 @@ export class Schedules {
         const confirmation = c.requireConfirmation(ticket, 'schedule', args, session, summary);
         if (confirmation) return confirmation;
         return c.change(owner, state => {
+          c.assertRunAllowed(c.effectiveConfig(state).balance, 'schedule');
           if (needsWork(state.schedule)) throw Error('A schedule was approved in the meantime.');
           state.schedule = {
             id: randomUUID(), wake: randomUUID(), status: 'armed', ...options,
@@ -119,6 +121,14 @@ export class Schedules {
           const schedule = state.schedule;
           if (schedule?.status !== 'armed' || schedule.wake !== args.wake || !validId(args.nativeTaskId)) {
             throw Error('This timer is no longer awaiting registration.');
+          }
+          const reason = balanceBlockReason(c.effectiveConfig(state).balance);
+          if (reason) {
+            const nativeTasksToCancel = [...new Set([schedule.nativeTask, args.nativeTaskId].filter(Boolean))];
+            schedule.nativeTask = undefined;
+            schedule.status = 'paused';
+            schedule.pauseReason = reason;
+            return { status: 'paused', reason, nativeTaskToCancel: args.nativeTaskId, nativeTasksToCancel };
           }
           if (schedule.nativeTask && schedule.nativeTask !== args.nativeTaskId) {
             return { status: 'duplicate_timer', nativeTaskToCancel: args.nativeTaskId };
@@ -135,16 +145,17 @@ export class Schedules {
           const schedule = state.schedule;
           if (!schedule || state.generation !== schedule.generation || schedule.wake !== args.wake ||
               schedule.status !== 'armed' || !schedule.nativeTask || schedule.nextAt - 2000 > c.now()) return null;
+          const reason = balanceBlockReason(c.effectiveConfig(state).balance);
+          if (reason) {
+            schedule.status = 'paused';
+            schedule.pauseReason = reason;
+            return { status: 'paused', reason };
+          }
           try {
             if (key(selected(ticket, { config: schedule.config })) !== key(schedule.cwd)) throw Error('Workspace changed.');
           } catch {
             schedule.status = 'paused';
             schedule.pauseReason = 'workspace';
-            return { status: 'paused', reason: schedule.pauseReason };
-          }
-          if (isNativeOnly(c.effectiveConfig(state).balance)) {
-            schedule.status = 'paused';
-            schedule.pauseReason = 'native_only';
             return { status: 'paused', reason: schedule.pauseReason };
           }
           if (c.store.active().some(run => run.owner === owner)) {
@@ -175,7 +186,10 @@ export class Schedules {
           });
         } catch (error) {
           c.change(owner, current => {
-            if (current.schedule?.id === schedule.id && current.schedule.status === 'running') current.schedule.status = 'paused';
+            if (current.schedule?.id === schedule.id && current.schedule.status === 'running') {
+              current.schedule.status = 'paused';
+              current.schedule.pauseReason = balanceBlockReason(c.effectiveConfig(current).balance) ?? 'round_failed';
+            }
           });
           throw error;
         }
@@ -187,14 +201,16 @@ export class Schedules {
         if (!existing || existing.status !== 'running' || !existing.runId || existing.runId !== args.runId) {
           return { status: 'ignored' };
         }
-        const checkpoint = existing.result;
-        if (!checkpoint) return run?.status === 'waiting' ? { status: 'needs_user', runId: run.id } :
-          { status: run?.status ?? 'running' };
-        let report;
-        try { report = JSON.parse(checkpoint.message || ''); } catch { /* failure counted below */ }
         return c.change(owner, state => {
           const schedule = state.schedule;
           if (schedule?.id !== existing.id || schedule.status !== 'running' || schedule.runId !== args.runId) return { status: 'ignored' };
+          const reason = balanceBlockReason(c.effectiveConfig(state).balance);
+          const checkpoint = schedule.result;
+          if (!checkpoint) {
+            return run?.status === 'waiting' ? { status: 'needs_user', runId: run.id } : { status: run?.status ?? 'running' };
+          }
+          let report;
+          try { report = JSON.parse(checkpoint.message || ''); } catch { /* failure counted below */ }
           if (report?.outcome === 'blocked' || checkpoint.status !== 'completed') {
             schedule.status = 'paused';
             schedule.pauseReason = report?.outcome === 'blocked' ? 'blocked' : 'round_failed';
@@ -205,7 +221,7 @@ export class Schedules {
           const validated = report?.outcome === 'done' && Array.isArray(report.checks) &&
             schedule.criteria.every(criterion => report.checks.some(value =>
               value.criterion === criterion && value.passed === true && typeof value.evidence === 'string' && value.evidence.trim()));
-          if (checkpoint.status === 'completed' && validated && args.verified === true) {
+          if (validated && args.verified === true) {
             schedule.status = 'completed';
             return { status: 'completed', report };
           }
@@ -214,6 +230,11 @@ export class Schedules {
             schedule.pauseReason = report?.outcome === 'done' ? 'verification_required' :
               schedule.failures >= 3 ? 'too_many_failures' : 'round_limit';
             return { status: 'paused', reason: schedule.pauseReason, report };
+          }
+          if (reason) {
+            schedule.status = 'paused';
+            schedule.pauseReason = reason;
+            return { status: 'paused', reason, report };
           }
           schedule.status = 'armed';
           schedule.wake = randomUUID();
@@ -226,7 +247,6 @@ export class Schedules {
         if (ticket.command !== 'ad-schedule' || existing?.status !== 'paused') {
           throw Error('Use /ad-schedule resume for a paused schedule.');
         }
-        c.assertCodexActive(c.effectiveConfig(session));
         if (c.store.active().some(run => run.owner === owner)) throw Error('Resolve the previous Codex turn before resuming.');
         if (key(selected(ticket, { config: existing.config })) !== key(existing.cwd)) throw Error('The original workspace is no longer mounted.');
         if ((existing.rounds ?? 0) >= (existing.maxRounds ?? defaultRounds)) {
@@ -235,6 +255,7 @@ export class Schedules {
         return c.change(owner, state => {
           const schedule = state.schedule;
           if (!state.enabled || schedule?.status !== 'paused' || digest(schedule) !== digest(existing)) throw Error('The schedule changed.');
+          c.assertRunAllowed(c.effectiveConfig(state).balance, 'schedule');
           schedule.status = 'armed';
           schedule.failures = 0;
           schedule.pauseReason = undefined;

@@ -1,0 +1,8 @@
+/verification/
+/.codex/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.DS_Store
+Thumbs.db
+node_modules/

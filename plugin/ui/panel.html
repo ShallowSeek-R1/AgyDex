@@ -129,7 +129,7 @@
   .pill.route[data-route="proxy"] { background: var(--sail-tint); border-color: transparent; color: var(--accent); font-weight: 560; }
   .pill.route[data-route="custom"] { background: var(--ochre-tint); border-color: transparent; color: var(--ochre); font-weight: 560; }
   .pill.route[data-route="official"] { background: var(--codex-tint); border-color: transparent; color: var(--codex); font-weight: 560; }
-  .mono, time, .number, .ring-percent, .share { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .mono, time, .number, .ring-percent { font-family: var(--mono); font-variant-numeric: tabular-nums; }
   .muted, time { color: var(--muted); }
   .note { font-size: 12px; overflow-wrap: anywhere; }
   .feedback { flex-basis: 100%; font-size: 12px; color: var(--muted); }
@@ -159,8 +159,8 @@
   .danger-quiet:enabled:hover { background: var(--sail-tint); color: var(--accent); border-color: transparent; }
   .warn-quiet { background: var(--ochre-tint); border-color: transparent; color: var(--ochre); font-weight: 620; }
 
-  .balance-card { flex: none; padding: 7px 11px; }
-  .balance-head { margin-bottom: 4px; }
+  .balance-card { flex: none; padding: 5px 9px; }
+  .balance-head { margin-bottom: 2px; gap: 2px 7px; }
   .balance-title { display: flex; align-items: center; gap: 7px; }
   .balance-summary { font-size: 11.5px; color: var(--muted); }
   .clash-row { gap: 10px; align-items: center; }
@@ -168,13 +168,10 @@
   .beam-end .dot { width: 7px; height: 7px; border-radius: 999px; flex: none; }
   .beam-end.agy .dot { background: var(--sail); }
   .beam-end.codex .dot { background: var(--codex); }
-  .beam-end .share { font-size: 11.5px; color: var(--muted); min-width: 32px; }
-  .beam-end.agy .share { text-align: left; }
-  .beam-end.codex .share { text-align: right; }
 
   .clash-track-wrap {
-    position: relative; flex: 1; min-width: 110px; height: 18px;
-    display: flex; align-items: center; --split: 50%;
+    position: relative; flex: 1; min-width: 80px; height: 17px;
+    display: flex; align-items: center; --split: 25%;
   }
   .clash-track {
     position: relative; width: 100%; height: 7px; border-radius: 999px;
@@ -188,10 +185,8 @@
     position: absolute; inset: 0 0 0 auto; width: calc(100% - var(--split));
     background: linear-gradient(270deg, var(--codex-deep), var(--codex));
   }
-  .clash-center-mark {
-    position: absolute; left: 50%; top: 0; bottom: 0; width: 1px;
-    background: rgba(255, 255, 255, 0.55); pointer-events: none;
-  }
+  .clash-ticks { position: absolute; inset: 0; display: flex; justify-content: space-between; pointer-events: none; }
+  .clash-ticks > span { width: 1px; background: rgba(255, 255, 255, 0.62); }
   .clash-core {
     position: absolute; left: clamp(7px, var(--split), calc(100% - 7px)); top: 50%; transform: translate(-50%, -50%);
     width: 14px; height: 14px; border-radius: 999px; background: var(--card);
@@ -207,6 +202,9 @@
     opacity: 0; cursor: ew-resize;
   }
   .clash-track-wrap:has(#balanceSlider:focus-visible) .clash-track { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .gear-stops { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; margin-top: 2px; }
+  .gear-stops button { padding: 1px 2px; font-size: 11px; line-height: 1.2; white-space: nowrap; }
+  .gear-stops button[aria-pressed="true"] { background: var(--sail-tint); border-color: var(--accent); color: var(--ink); font-weight: 650; }
 
   .upper {
     flex: 0 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(165px, 0.84fr) minmax(225px, 1.16fr);
@@ -318,6 +316,15 @@
     .upper { max-height: none; }
     #activity { max-height: 55vh; min-height: 180px; }
   }
+  @media (460px <= width < 560px) {
+    .topbar { column-gap: 5px; }
+    .brand { gap: 5px; }
+    .logo-mark { width: 26px; height: 26px; }
+    .topbar .actions { gap: 4px; }
+    .topbar .actions button { padding-inline: 5px; }
+    .settings .field { grid-template-columns: 4.2em minmax(0, 1fr); align-items: center; }
+    .provider-panel { padding-block: 3px; }
+  }
   @media (width < 460px) {
     .upper { grid-template-columns: 1fr; }
     .settings, .telemetry { overflow: visible; }
@@ -368,20 +375,27 @@
       <div class="balance-title">
         <h2 id="balance-title">参与度</h2>
       </div>
-      <span id="balanceSummary" class="balance-summary">Antigravity 规划 · Codex 执行</span>
+      <span id="balanceSummary" class="balance-summary">Antigravity 规划管理 · Codex 执行审计</span>
     </div>
     <div class="clash-row">
-      <span class="beam-end agy"><span class="dot"></span>Antigravity <span id="agyShare" class="share">50%</span></span>
+      <span class="beam-end agy"><span class="dot" aria-hidden="true"></span>Antigravity</span>
       <div id="clashWrap" class="clash-track-wrap">
         <div class="clash-track" aria-hidden="true">
           <div class="beam-agy"></div>
           <div class="beam-codex"></div>
-          <div class="clash-center-mark"></div>
+          <div class="clash-ticks"><span></span><span></span><span></span><span></span><span></span></div>
         </div>
         <div class="clash-core" aria-hidden="true"></div>
-        <input id="balanceSlider" type="range" min="5" max="100" step="5" value="50" aria-label="Antigravity 与 Codex 参与度">
+        <input id="balanceSlider" type="range" min="0" max="4" step="1" value="1" aria-label="Antigravity 与 Codex 参与度" aria-valuetext="2 均衡" disabled>
       </div>
-      <span class="beam-end codex"><span id="codexShare" class="share">50%</span> Codex<span class="dot"></span></span>
+      <span class="beam-end codex">Codex<span class="dot" aria-hidden="true"></span></span>
+    </div>
+    <div class="gear-stops" role="group" aria-labelledby="balance-title">
+      <button type="button" data-balance="10" aria-pressed="false" disabled>1 全权</button>
+      <button type="button" data-balance="50" aria-pressed="true" disabled>2 均衡</button>
+      <button type="button" data-balance="70" aria-pressed="false" disabled>3 执审</button>
+      <button type="button" data-balance="90" aria-pressed="false" disabled>4 仅审</button>
+      <button type="button" data-balance="100" aria-pressed="false" disabled>5 原生</button>
     </div>
   </section>
 
@@ -432,7 +446,7 @@
 
       <div class="provider-panel">
         <div class="provider-head">
-          <span class="provider-name"><span class="provider-dot agy"></span><h3>Antigravity</h3><span id="agyPlan" class="pill mono" hidden></span></span>
+          <span class="provider-name"><span class="provider-dot agy"></span><h3>Antigravity</h3></span>
           <div id="agyUsage" class="usage-inline"></div>
         </div>
         <div id="agyQuota"></div>
@@ -440,7 +454,7 @@
 
       <div class="provider-panel">
         <div class="provider-head">
-          <span class="provider-name"><span class="provider-dot codex"></span><h3>Codex</h3><span id="codexPlan" class="pill mono" hidden></span></span>
+          <span class="provider-name"><span class="provider-dot codex"></span><h3>Codex</h3></span>
           <div id="codexUsage" class="usage-inline"></div>
         </div>
         <div id="codexQuota"></div>
@@ -477,6 +491,15 @@
   const apply = el('apply');
   const quotaRefresh = el('quotaRefresh');
   const balanceSlider = el('balanceSlider');
+  const gearStops = [...document.querySelectorAll('.gear-stops button')];
+  const gears = gearStops.map(button => Number(button.dataset.balance));
+  const gearSummaries = [
+    'Antigravity 仅对话理解意图 · 其余全部交给 Codex',
+    'Antigravity 规划管理 · Codex 执行审计',
+    'Codex 严格仅执行与审计 · 其余全部由 Antigravity 负责',
+    'Codex 严格仅审计 · Antigravity 规划执行并按审计修正',
+    'Antigravity 完全接管 · Codex 完全静默',
+  ];
   const clashWrap = el('clashWrap');
   const activity = el('activity');
   const shell = document.querySelector('.shell');
@@ -529,26 +552,14 @@
   let timelineSnapshot;
   let bubbles = new Map();
 
-  function balanceMeta(raw) {
-    const parsed = raw == null || raw === '' ? 50 : Number(raw);
-    const agy = Math.min(100, Math.max(5, Math.round((Number.isFinite(parsed) ? parsed : 50) / 5) * 5));
-    const cdx = 100 - agy;
-    if (agy >= 100) return { agy, cdx, summary: 'Antigravity 原生全权接管 · Codex 完全静默' };
-    if (agy <= 10) return { agy, cdx, summary: 'Antigravity 仅最低限度对话 · Codex 承接全部任务' };
-    if (agy <= 25) return { agy, cdx, summary: 'Codex 全面承接调研与执行' };
-    if (agy <= 44) return { agy, cdx, summary: 'Codex 承接多数中间工作' };
-    if (agy <= 55) return { agy, cdx, summary: 'Antigravity 规划 · Codex 执行' };
-    if (agy <= 74) return { agy, cdx, summary: 'Antigravity 分担调研与中间工作' };
-    return { agy, cdx, summary: 'Antigravity 接管中间地带 · Codex 聚焦核心执行与审计' };
-  }
-
   function renderBalance(value) {
-    const meta = balanceMeta(value);
-    balanceSlider.value = String(meta.agy);
-    clashWrap.style.setProperty('--split', meta.agy + '%');
-    el('agyShare').textContent = meta.agy + '%';
-    el('codexShare').textContent = meta.cdx + '%';
-    el('balanceSummary').textContent = meta.summary;
+    const index = gears.indexOf(value);
+    const selected = index < 0 ? 1 : index;
+    balanceSlider.value = String(selected);
+    balanceSlider.setAttribute('aria-valuetext', gearStops[selected].textContent);
+    clashWrap.style.setProperty('--split', (selected * 25) + '%');
+    el('balanceSummary').textContent = gearSummaries[selected];
+    gearStops.forEach((button, position) => button.setAttribute('aria-pressed', String(position === selected)));
   }
 
   function send(packet) {
@@ -611,6 +622,7 @@
     apply.disabled = locked || (!defaultsMode && !project.value);
     apply.textContent = defaultsMode ? '保存默认配置' : '应用配置';
     balanceSlider.disabled = !hasToken || saving || actionPending;
+    for (const button of gearStops) button.disabled = balanceSlider.disabled;
     quotaRefresh.disabled = busy || manualRefresh;
     quotaRefresh.textContent = manualRefresh ? '刷新中…' : '刷新';
     el('defaultsToggle').hidden = !hasConversation;
@@ -754,8 +766,6 @@
 
   function renderQuota(quota) {
     const { antigravity, codex } = quota ?? {};
-    badge('agyPlan', antigravity?.planName);
-    badge('codexPlan', codex?.planType);
     const agyItems = (antigravity?.items ?? []).map(item => ({
       ...item,
       label: item.label
@@ -966,11 +976,10 @@
     if (!token || (!defaultsMode && (!enabled || !project.value)) || saving || actionPending || balancePending) return;
     const panelToken = token;
     const scope = project.value.startsWith('project:') ? { projectId: project.value.slice(8) } : { workspace: project.value.slice(10) };
-    const args = { action: 'save', ...scope, model: model.value, effort: effort.value, balance: Number(balanceSlider.value) };
+    const args = { action: 'save', ...scope, model: model.value, effort: effort.value };
     if (defaultsMode) {
       const defaults = panelData.defaults ?? {};
       Object.assign(args, { action: 'save_defaults' });
-      delete args.balance;
       if (project.value === scopeValue(defaults)) {
         delete args.projectId;
         delete args.workspace;
@@ -1002,7 +1011,7 @@
   async function commitBalance(value) {
     draggingBalance = false;
     if (!token || saving || actionPending) return;
-    queuedBalance = { panelToken: token, scope: defaultsMode ? 'defaults' : 'session', balance: balanceMeta(value).agy };
+    queuedBalance = { panelToken: token, scope: defaultsMode ? 'defaults' : 'session', balance: value };
     if (balancePending) return;
     settingsVersion++;
     balancePending = true;
@@ -1115,9 +1124,14 @@
 
   balanceSlider.addEventListener('input', () => {
     draggingBalance = true;
-    renderBalance(balanceSlider.value);
+    renderBalance(gears[Number(balanceSlider.value)]);
   });
-  balanceSlider.addEventListener('change', () => commitBalance(balanceSlider.value));
+  balanceSlider.addEventListener('change', () => commitBalance(gears[Number(balanceSlider.value)]));
+  gearStops.forEach((button, index) => button.addEventListener('click', () => {
+    const balance = gears[index];
+    renderBalance(balance);
+    commitBalance(balance);
+  }));
   el('config').addEventListener('change', event => {
     dirty = true;
     if (event.target === project) showRoots();
@@ -1147,7 +1161,7 @@
   el('disable').addEventListener('click', () => quickAction('disable'));
 
   request('ui/initialize', {
-    appInfo: { name: 'AgyDex', version: '2.5.0' }, appCapabilities: {}, protocolVersion: '2026-01-26',
+    appInfo: { name: 'AgyDex', version: '2.6.0' }, appCapabilities: {}, protocolVersion: '2026-01-26',
   }).then(result => {
     canMessage = Boolean(result.hostCapabilities?.message);
     theme(result.hostContext);

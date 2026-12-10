@@ -292,7 +292,7 @@ export class Codex extends EventEmitter {
     });
     try {
       const info = await rpc.request('initialize', {
-        clientInfo: { name: 'agydex', title: 'AgyDex', version: '2.5.0' },
+        clientInfo: { name: 'agydex', title: 'AgyDex', version: '2.6.0' },
         capabilities: { experimentalApi: true },
       }, codexRpcTimeout);
       rpc.send({ method: 'initialized' });
@@ -307,8 +307,9 @@ export class Codex extends EventEmitter {
     await this.connect();
   }
 
-  async request(method, params, { timeout = codexRpcTimeout, onLateResult } = {}) {
+  async request(method, params, { timeout = codexRpcTimeout, onLateResult, beforeSend } = {}) {
     const { rpc } = await this.connect();
+    beforeSend?.();
     return rpc.request(method, params, timeout, '', onLateResult);
   }
 

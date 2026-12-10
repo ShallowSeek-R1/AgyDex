@@ -17,7 +17,8 @@ import { checkReadyThread, projectCatalog, threadOptions } from '../plugin/bridg
 import { Turns } from '../plugin/bridge/turns.mjs';
 import { AntigravityUsage, normalizeAntigravityQuota, normalizeCodexQuota, parseAntigravityUsage, Quota } from '../plugin/bridge/quota.mjs';
 import { isMajorAction } from '../plugin/bridge/major-action.mjs';
-import { balanceProfile, isNativeOnly, normalizeBalance } from '../plugin/bridge/balance.mjs';
+import { BALANCE_LEVELS, DEFAULT_BALANCE, MIN_BALANCE, MAX_BALANCE, balanceBlockReason, balanceProfile,
+  isAuditOnly, isModeAllowed, isNativeOnly, isRunAllowed, normalizeBalance } from '../plugin/bridge/balance.mjs';
 import { delegationReminder, identify, issueTicket } from '../plugin/hooks/session.mjs';
 
 const account = { account: { type: 'chatgpt', planType: 'plus' }, requiresOpenaiAuth: true };
@@ -49,6 +50,16 @@ test('panel uses the host CSP and avoids external resources and unsafe DOM or sc
     assert.doesNotMatch(html, /\son[\w:-]+\s*=/i);
     assert.doesNotMatch(html, /\b(?:innerHTML|outerHTML|insertAdjacentHTML|eval|Function)\b/);
   }
+});
+
+test('panel exposes five accessible gear stops and no quota tier badges', () => {
+  const html = readFileSync(new URL('../plugin/ui/panel.html', import.meta.url), 'utf8');
+  assert.match(html, /id="balanceSlider" type="range" min="0" max="4" step="1" value="1"/);
+  const stops = [...html.matchAll(/data-balance="(\d+)" aria-pressed="(true|false)" disabled>([^<]+)<\/button>/g)];
+  assert.deepEqual(stops.map(([, balance, pressed, label]) => [Number(balance), pressed === 'true', label]),
+    BALANCE_LEVELS.map(gear => [gear.balance, gear.balance === DEFAULT_BALANCE, gear.level + ' ' + gear.label]));
+  assert.doesNotMatch(html, /id="(?:agyShare|codexShare|agyPlan|codexPlan)"/);
+  assert.match(html, /class="clash-ticks">(?:<span><\/span>){5}/);
 });
 
 function hostEvent(ticket, name, args, input = '') {
@@ -87,7 +98,8 @@ function fixture(t, nativeConfig = {}) {
   let sequence = 0;
   codex.reply = (id, result) => replies.push({ id, result });
   codex.reject = id => replies.push({ rejected: id });
-  codex.request = async (name, args) => {
+  codex.request = async (name, args, options) => {
+    options?.beforeSend?.();
     calls.push({ name, args });
     if (name === 'account/rateLimits/read') return limits;
     if (name === 'account/read') return account;
@@ -490,8 +502,8 @@ test('PreInvocation only injects the delegation reminder for enabled conversatio
   const result = delegationReminder(event, f.folder);
   assert.equal(result.terminationBehavior, '');
   const message = result.injectSteps[0].systemMessage.systemMessage;
-  for (const value of ['ACTIVE', 'Example', 'model-1', 'high', '50/50', 'Manager/Orchestrator', 'Executor',
-    'agydex_bridge task', 'ask_question', 'sinceRevision']) assert.ok(message.includes(value));
+  for (const value of ['ACTIVE', 'Example', 'model-1', 'high', 'gear="2/5 (均衡协作)"', 'task breakdown', 'audit triage',
+    'agydex_bridge task', 'ask_question', 'sinceRevision']) assert.ok(message.includes(value), value);
   assert.ok(message.includes(JSON.stringify(f.cwd)));
   assert.deepEqual(delegationReminder({ ...event, invocationNum: 1 }, f.folder), {});
   assert.deepEqual(delegationReminder({ ...event, conversationId: '../first' }, f.folder), {});
@@ -569,6 +581,46 @@ test('live quota schemas normalize windows, buckets, credits, and untouched Anti
   assert.equal(normalizeAntigravityQuota({ status: 'ERROR', response: 'Usage is unavailable in API key mode.' }, now).error,
     'Usage is unavailable in API key mode.');
   assert.equal(normalizeCodexQuota(undefined, account, now, 'Rate limits unavailable').available, false);
+});
+
+test('mixed Antigravity JSON and TSV backfill matching buckets and preserve TSV-only windows', () => {
+  const result = normalizeAntigravityQuota({
+    status: 'SUCCESS',
+    response: [
+      'gEmInI mOdElS\tWeekly Limit Remaining\t83%\t2026-12-16T13:52:52Z',
+      'Gemini Models\tFive Hour Limit Remaining\t71%\t2026-12-10T09:52:52Z',
+      'CLAUDE AND GPT MODELS\tWEEKLY LIMIT REMAINING\t95%\t2026-12-17T13:52:52Z',
+      'GEMINI MODELS\t5h\t72%\t2026-12-10T09:52:52Z',
+    ].join('\n'),
+    command: { data: { groups: [
+      { name: 'Gemini Models', buckets: [{ name: 'weekly', resetTime: 'invalid' }] },
+      { name: 'Claude and GPT models', buckets: [
+        { window: 'weekly', remaining_fraction: 0, reset_time: '2026-12-18T13:52:52Z' },
+        { id: '3p-5h', window: '5h' },
+      ] },
+    ] } },
+  }, 0);
+  assert.equal(result.available, true);
+  assert.deepEqual(result.items.map(({ label, remainingPercent, resetsAt }) => [label, remainingPercent, resetsAt]), [
+    ['Gemini Models · weekly', 83, '2026-12-16T13:52:52.000Z'],
+    ['Claude and GPT models · weekly', 0, '2026-12-18T13:52:52.000Z'],
+    ['Claude and GPT models · 5h', 0, null],
+    ['Gemini Models · 5h', 71, '2026-12-10T09:52:52.000Z'],
+  ]);
+});
+
+test('hyphenated five-hour TSV labels backfill one JSON 5h bucket', () => {
+  for (const label of ['Five-Hour Limit Remaining', '5-hour']) {
+    const result = normalizeAntigravityQuota({
+      status: 'SUCCESS',
+      response: 'Gemini Models\t' + label + '\t71%\t2026-12-10T09:52:52Z',
+      command: { data: { groups: [{ name: 'Gemini Models', buckets: [{ window: '5h' }] }] } },
+    }, 0);
+    assert.deepEqual(result.items, [{
+      label: 'Gemini Models · 5h', remainingPercent: 71, usedPercent: 29,
+      resetsAt: '2026-12-10T09:52:52.000Z', detail: null,
+    }], label);
+  }
 });
 
 test('quota fetch failures are isolated and concurrent readers reuse a fetch', async () => {
@@ -1384,7 +1436,7 @@ test('MCP handshake exposes the panel and native user flows without requesting a
     },
   } });
   assert.equal(init.serverInfo.name, 'AgyDex');
-  assert.equal(init.serverInfo.version, '2.5.0');
+  assert.equal(init.serverInfo.version, '2.6.0');
   host.send({ method: 'notifications/initialized' });
   const list = await host.request('tools/list');
   const open = list.tools.find(tool => tool.name === 'bar');
@@ -1807,53 +1859,56 @@ test('images, steering and native review use their App Server methods with scope
   assert.equal((await f.controller.poll(ticket, { runId: review.id })).message, 'native review report');
 });
 
-test('balance normalization, extreme modes, and 100% Antigravity native-only enforcement', async t => {
-  const f = fixture(t);
-  assert.equal(normalizeBalance(undefined), 50);
-  assert.equal(normalizeBalance(0), 5);
-  assert.equal(normalizeBalance(100), 100);
-  assert.equal(normalizeBalance(120), 100);
-  assert.equal(normalizeBalance(73), 75);
+test('five gear profiles normalize canonical values, tiers, and legacy percentages', () => {
+  assert.deepEqual([MIN_BALANCE, DEFAULT_BALANCE, MAX_BALANCE], [10, 50, 100]);
+  assert.deepEqual(BALANCE_LEVELS.map(profile => profile.allowedModes), [
+    ['inspect', 'plan', 'execute', 'review'], ['inspect', 'plan', 'execute', 'review'], ['execute', 'review'], ['review'], [],
+  ]);
+  for (const profile of BALANCE_LEVELS) {
+    assert.equal(normalizeBalance(profile.tier), profile.balance);
+    assert.equal(normalizeBalance(profile.balance), profile.balance);
+    assert.equal(balanceProfile(profile.balance), profile);
+    for (const mode of ['inspect', 'plan', 'execute', 'review']) {
+      assert.equal(isModeAllowed(profile.balance, mode), profile.allowedModes.includes(mode));
+      assert.equal(isRunAllowed(profile.balance, mode), profile.allowedModes.includes(mode));
+    }
+    for (const mode of ['steer', 'legacy', 'schedule']) assert.equal(isRunAllowed(profile.balance, mode), profile.level <= 3);
+  }
+  for (const [value, expected] of [
+    [undefined, 50], [null, 50], ['', 50], [' ', 50], [NaN, 50], ['invalid', 50], [0, 10], [5, 10], [25, 10],
+    [26, 50], [50, 50], [59, 50], [60, 70], ['73', 70], [79, 70], [80, 90], [99, 90], [100, 100], [120, 100],
+  ]) assert.equal(normalizeBalance(value), expected, String(value));
   assert.equal(isNativeOnly(95), false);
   assert.equal(isNativeOnly(100), true);
-  assert.equal(balanceProfile(5).tier, 'codex_max');
-  assert.match(balanceProfile(5).guidance, /minimal user chat/);
-  assert.equal(balanceProfile(20).tier, 'codex_heavy');
-  assert.equal(balanceProfile(35).tier, 'codex_lean');
-  assert.equal(balanceProfile(50).tier, 'balanced');
-  assert.equal(balanceProfile(65).tier, 'agy_lean');
-  assert.equal(balanceProfile(85).tier, 'agy_heavy');
-  assert.equal(balanceProfile(100).tier, 'agy_only');
-  assert.equal(balanceProfile(100).nativeOnly, true);
+  assert.equal(isAuditOnly(80), true);
+  assert.equal(isAuditOnly(100), false);
+  assert.deepEqual([70, 90, 100].map(balanceBlockReason), [null, 'audit_only', 'native_only']);
+});
 
+test('gear 5 interrupts active work and blocks native-only delegation', async t => {
+  const f = fixture(t);
   const ticket = f.ticket('ad-bar');
   const panel = await f.controller.open(ticket, { mode: 'bar' }, f.host);
   assert.equal(panel.balance, 50);
-  const updated = await f.controller.panel({ panelToken: panel.panelToken, action: 'set_balance', balance: 80 });
-  assert.equal(updated.balance, 80);
-  assert.equal(updated.balanceProfile.tier, 'agy_heavy');
-  const reminder = delegationReminder({ hookEventName: 'PreInvocation', invocationNum: 0, conversationId: 'first', lastUserInput: 'Inspect code' }, f.folder);
-  assert.match(reminder.injectSteps[0].systemMessage.systemMessage, /Antigravity 80% \/ Codex 20%/);
-  assert.match(reminder.injectSteps[0].systemMessage.systemMessage, /strongly conserving Codex quota/);
 
   const activeRun = await f.execute(ticket, 'Edit one file');
   const callsBeforeSilent = f.calls.length;
   const silent = await f.controller.panel({ panelToken: panel.panelToken, action: 'set_balance', balance: 100 });
   assert.equal(silent.balance, 100);
-  assert.equal(silent.balanceProfile.tier, 'agy_only');
+  assert.equal(silent.balanceProfile.tier, 'native_only');
   assert.equal(silent.balanceProfile.nativeOnly, true);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.calls.slice(callsBeforeSilent).some(call => call.name === 'turn/interrupt'), true);
 
   const silentReminder = delegationReminder({ hookEventName: 'PreInvocation', invocationNum: 0, conversationId: 'first', lastUserInput: 'Inspect code' }, f.folder);
   const silentText = silentReminder.injectSteps[0].systemMessage.systemMessage;
-  assert.match(silentText, /Antigravity 100% \/ Codex 0% \(native-only mode\)/);
-  assert.match(silentText, /Do NOT delegate any tasks/);
-  assert.doesNotMatch(silentText, /Delegate automatically via agydex_bridge/);
+  assert.match(silentText, /gear="5\/5 \(纯原生模式\)".*no delegation.*zero Codex calls/);
+  assert.doesNotMatch(silentText, /Allowed agydex_bridge task modes/);
 
   const callsAtSilent = f.calls.length;
   await assert.rejects(f.controller.task(ticket, { mode: 'inspect', prompt: 'Read a file' }), /Antigravity 100% \/ Codex 0%/);
   await assert.rejects(f.controller.task(ticket, { mode: 'execute', prompt: 'Edit a file' }), /Antigravity 100% \/ Codex 0%/);
+  await assert.rejects(f.controller.task(ticket, { mode: 'review' }), /Antigravity 100% \/ Codex 0%/);
   await assert.rejects(f.controller.steer(ticket, { runId: activeRun.id, prompt: 'Keep going' }), /Antigravity 100% \/ Codex 0%/);
   await assert.rejects(f.controller.legacy(ticket, { action: 'bind' }), /Antigravity 100% \/ Codex 0%/);
   await f.controller.open(f.ticket('ad-schedule'), { mode: 'schedule' }, f.host);
@@ -1874,6 +1929,315 @@ test('balance normalization, extreme modes, and 100% Antigravity native-only enf
   assert.deepEqual(paused, { status: 'paused', reason: 'native_only' });
   await assert.rejects(f.schedule.handle(f.ticket('ad-schedule'), { action: 'resume' }), /Antigravity 100% \/ Codex 0%/);
   assert.equal(f.calls.length, tickCalls);
+});
+
+test('gear 5 opens with existing, local, or cached scope without fetching Codex projects', async t => {
+  const f = fixture(t);
+  const ticket = f.ticket('ad-plan');
+  const localRoot = realpathSync.native(path.join(f.folder, 'other'));
+  f.controller.store.setDefaults({ balance: 100, workspace: f.cwd });
+  f.projects.push({ id: 'proj-1', name: 'Example project', roots: [localRoot] });
+
+  const cold = await f.controller.open(ticket, { mode: 'plan', projectId: 'proj-1' }, f.host);
+  assert.deepEqual(f.calls, []);
+  assert.equal(cold.balanceProfile.tier, 'native_only');
+  assert.equal(cold.workspace, f.cwd);
+  assert.equal(cold.project, null);
+
+  const local = await f.controller.open(ticket, { mode: 'plan', projectId: 'proj-1', workspace: localRoot }, f.host);
+  assert.equal(local.workspace, localRoot);
+  assert.equal(local.project, null);
+
+  f.controller.codexProjects = f.projects;
+  const cached = await f.controller.open(ticket, { mode: 'plan', projectId: 'proj-1' }, f.host);
+  assert.equal(cached.project.id, 'proj-1');
+  assert.equal(cached.workspace, localRoot);
+  assert.deepEqual(f.calls, []);
+});
+
+test('PreInvocation describes the allowed work and audit policy across all five gears', t => {
+  const f = fixture(t);
+  const event = { invocationNum: 0, conversationId: 'first', lastUserInput: 'Continue the task' };
+  for (const profile of BALANCE_LEVELS) {
+    f.controller.change('first', state => {
+      state.enabled = true;
+      state.config.balance = profile.balance;
+    });
+    const message = delegationReminder(event, f.folder).injectSteps[0].systemMessage.systemMessage;
+    assert.ok(message.includes(`gear="${profile.level}/5 (${profile.name})"`));
+    assert.ok(message.includes(profile.guidance));
+    if (profile.nativeOnly) {
+      assert.doesNotMatch(message, /Allowed agydex_bridge task modes|audit-to-fix/);
+    } else {
+      assert.ok(message.includes('Allowed agydex_bridge task modes: ' + profile.allowedModes.join(', ') + '.'));
+      assert.match(message, /verify each finding.*original P0\/P1 fixes.*two audit rounds/);
+      assert.match(message, /Codex edits in gears 1-3.*Codex execute in gears 1-3/);
+    }
+  }
+  const opening = delegationReminder({ ...event, lastUserInput: '/ad-bar Check the files' }, f.folder);
+  assert.match(opening.injectSteps[0].systemMessage.systemMessage, /call agydex_bridge.bar.*native-only mode/);
+});
+
+test('gear 3 interrupts inspection, blocks inspect and plan, and allows execute, steer, review, and legacy', async t => {
+  const f = fixture(t);
+  const ticket = f.ticket('ad-bar');
+  const { panelToken } = await f.controller.open(ticket, { mode: 'bar' }, f.host);
+  const inspect = await f.controller.task(ticket, { mode: 'inspect', prompt: 'Inspect the source' });
+  const updated = await f.controller.panel({ panelToken, action: 'save', workspace: f.cwd, balance: 70 });
+  assert.equal(updated.balance, 70);
+  assert.ok(f.calls.some(call => call.name === 'turn/interrupt' && call.args.turnId === inspect.turnId));
+  const count = f.calls.length;
+  for (const mode of ['inspect', 'plan']) {
+    await assert.rejects(f.controller.task(ticket, { mode, prompt: 'Read the source' }), /gear 3/);
+  }
+  assert.equal(f.calls.length, count);
+  const execution = await f.execute(ticket, 'Edit the source');
+  assert.equal(execution.status, 'running');
+  assert.equal((await f.controller.steer(ticket, { runId: execution.id, prompt: 'Add a test' })).status, 'steered');
+  f.complete(execution.threadId, execution.turnId);
+  const review = await f.controller.task(ticket, { mode: 'review' });
+  assert.equal(review.status, 'running');
+  f.complete(review.threadId, review.turnId);
+  assert.equal((await f.controller.legacy(ticket, { action: 'bind' })).status, 'needs_selection');
+});
+
+test('gear 4 interrupts execution and permits only read-only review and legacy clearing', async t => {
+  const f = fixture(t);
+  const ticket = f.ticket('ad-bar');
+  const { panelToken } = await f.controller.open(ticket, { mode: 'bar' }, f.host);
+  const execution = await f.execute(ticket, 'Edit the source');
+  await f.controller.panel({ panelToken, action: 'set_balance', balance: 90 });
+  assert.ok(f.calls.some(call => call.name === 'turn/interrupt' && call.args.turnId === execution.turnId));
+  const count = f.calls.length;
+  for (const mode of ['inspect', 'plan', 'execute']) {
+    await assert.rejects(f.controller.task(ticket, { mode, prompt: 'Inspect the source' }), /gear 4/);
+  }
+  await assert.rejects(f.controller.legacy(ticket, { action: 'bind' }), /gear 4/);
+  await assert.rejects(f.controller.legacy(ticket, { action: 'bind', threadId: 'original' }), /gear 4/);
+  assert.equal((await f.controller.legacy(ticket, { action: 'clear' })).status, 'cleared');
+  assert.equal(f.controller.store.get(ticket.owner).binding, undefined);
+  assert.equal(f.calls.length, count);
+  const review = await f.controller.task(ticket, { mode: 'review' });
+  assert.equal(review.status, 'running');
+  const { args } = f.calls.findLast(call => call.name === 'thread/start');
+  assert.equal(args.sandbox, 'read-only');
+  assert.equal(args.approvalPolicy, 'never');
+  assert.deepEqual(args.config, isolatedTools);
+  await assert.rejects(f.controller.steer(ticket, { runId: review.id, prompt: 'Focus on regressions' }), /gear 4/);
+});
+
+test('read-only review falls back on the same thread only for definite review unavailability', async t => {
+  for (const [message, fallback, options] of [
+    ['Not a git repository', true, {}], ['Method not found', true, { code: -32601 }],
+    ['Authentication failed for review of uncommitted changes', false, {}],
+    ['Model unavailable for this git repository', false, {}], ['Rate limit for review', false, {}],
+    ['Internal error reviewing uncommitted changes', false, {}],
+    ['Review unsupported', false, { uncertain: true }],
+  ]) await t.test(message, async t => {
+    const f = fixture(t);
+    const ticket = f.ticket('ad-bar');
+    await f.controller.open(ticket, { mode: 'bar' }, f.host);
+    f.controller.change(ticket.owner, state => { state.config.balance = 90; });
+    const request = f.codex.request;
+    let target;
+    f.codex.request = async (method, params, requestOptions) => {
+      if (method !== 'review/start') return request(method, params, requestOptions);
+      requestOptions.beforeSend();
+      target = params;
+      throw Object.assign(Error(message), options);
+    };
+    const prompt = 'Audit the error paths.';
+    const result = await f.controller.task(ticket, { mode: 'review', prompt });
+    assert.ok(target);
+    const submitted = f.calls.filter(call => call.name === 'turn/start');
+    assert.equal(submitted.length, fallback ? 1 : 0);
+    if (!fallback) {
+      assert.equal(result.status, options.uncertain ? 'unverified' : 'failed');
+      assert.equal(result.error, message);
+      return;
+    }
+    const thread = f.calls.find(call => call.name === 'thread/start').args;
+    assert.equal(thread.sandbox, 'read-only');
+    assert.equal(thread.approvalPolicy, 'never');
+    assert.deepEqual(thread.config, isolatedTools);
+    const { args } = submitted[0];
+    assert.equal(args.threadId, target.threadId);
+    assert.equal(args.approvalPolicy, 'never');
+    assert.deepEqual(args.sandboxPolicy, { type: 'readOnly' });
+    assert.match(args.input[0].text, /^Perform an independent read-only audit.*without editing files/s);
+    assert.ok(args.input[0].text.endsWith(prompt));
+    const active = f.controller.current.get(ticket.owner);
+    assert.equal(active.reviewTarget, undefined);
+    assert.equal(f.controller.store.active()[0].inputDigest, digest(args.input));
+  });
+});
+
+test('uncommitted review fallback keeps its Git scope and recovers unacknowledged turns', async t => {
+  for (const matchBy of ['message ID', 'input digest']) await t.test(matchBy, async t => {
+    const f = fixture(t);
+    const ticket = f.ticket('ad');
+    await f.controller.open(ticket, { mode: 'delegate' }, f.host);
+    const request = f.codex.request;
+    let history;
+    let submitted;
+    f.codex.request = async (method, args, options) => {
+      if (method === 'review/start') {
+        assert.deepEqual(args.target, { type: 'uncommittedChanges' });
+        throw Object.assign(Error('Method not found'), { code: -32601 });
+      }
+      if (method === 'turn/start') {
+        options.beforeSend();
+        submitted = args.input[0].text;
+        const message = matchBy === 'message ID'
+          ? { id: args.clientUserMessageId, content: [{ type: 'text', text: 'History rewrote the input text' }] }
+          : { id: 'server-message', content: args.input };
+        history = [{ id: 'fallback-turn', status: 'completed', items: [
+          { type: 'userMessage', ...message },
+          { id: 'answer', type: 'agentMessage', text: 'Audit complete.' },
+        ] }];
+        throw Object.assign(Error('Turn acknowledgment timed out'), { uncertain: true });
+      }
+      if (method === 'thread/turns/list') return { data: history };
+      return request(method, args, options);
+    };
+    const result = await f.controller.task(ticket, { mode: 'review' });
+    assert.equal(result.status, 'unverified');
+    const store = f.controller.store;
+    const [saved] = store.active();
+    assert.equal(saved.turnId, undefined);
+    assert.equal(saved.reviewFallback, true);
+    const restarted = new Controller({ codex: f.codex, store });
+    const recovered = await restarted.reconcile(saved);
+    assert.equal(recovered.status, 'completed');
+    assert.equal(recovered.turnId, 'fallback-turn');
+    assert.equal(recovered.message, 'Audit complete.');
+    assert.deepEqual(store.active(), []);
+    assert.match(submitted, /Inspect uncommitted Git changes first .* audit only those changes/i);
+    assert.match(submitted, /no uncommitted changes, report that clearly/i);
+    assert.match(submitted, /not a Git repository, audit the workspace/i);
+  });
+});
+
+test('pre-submit rechecks inherited participation after waiting for a bound thread', async t => {
+  const f = fixture(t);
+  const ticket = f.ticket('ad');
+  await f.controller.open(ticket, { mode: 'delegate' }, f.host);
+  await f.controller.legacy(ticket, { action: 'bind', threadId: 'original' });
+  const request = f.codex.request;
+  const store = f.controller.store;
+  f.codex.request = async (method, params, options) => {
+    const result = await request(method, params, options);
+    if (method === 'thread/turns/list') {
+      // Another bridge process can save defaults without cancelling this process's in-memory run.
+      store.setDefaults({ balance: 100 });
+    }
+    return result;
+  };
+  const run = await f.execute(ticket, 'Edit the source');
+  assert.equal(run.status, 'interrupted');
+  assert.equal(f.calls.filter(call => call.name === 'thread/resume').length, 1);
+  assert.equal(f.calls.filter(call => call.name === 'turn/start').length, 0);
+  assert.deepEqual(store.active(), []);
+});
+
+test('Codex checks the send guard after connecting and before writing the RPC', async () => {
+  let connected;
+  const calls = [];
+  const codex = new Codex();
+  codex.connect = () => new Promise(resolve => { connected = resolve; });
+  const pending = codex.request('turn/start', {}, { beforeSend: () => { throw Error('Participation changed'); } });
+  connected({ rpc: { request: (...args) => calls.push(args) } });
+  await assert.rejects(pending, /Participation changed/);
+  assert.deepEqual(calls, []);
+});
+
+test('global gear changes interrupt inheriting runs and preserve allowed session overrides', async t => {
+  const f = fixture(t);
+  const inherited = f.ticket('ad-bar');
+  const overridden = f.ticket('ad-bar', 'other');
+  const { panelToken } = await f.controller.open(inherited, { mode: 'bar' }, f.host);
+  await f.controller.open(overridden, { mode: 'bar' }, f.host);
+  f.controller.change(overridden.owner, state => { state.config.balance = 50; });
+  const inspect = await f.controller.task(inherited, { mode: 'inspect', prompt: 'Read the source' });
+  const review = await f.controller.task(overridden, { mode: 'review' });
+  await f.controller.panel({ panelToken, action: 'save_defaults', balance: 100 });
+  assert.deepEqual(f.calls.filter(call => call.name === 'turn/interrupt').map(call => call.args.turnId), [inspect.turnId]);
+  assert.equal((await f.controller.poll(overridden, { runId: review.id })).status, 'running');
+});
+
+test('gears 4 and 5 block schedule creation and resumption and pause tick and result', async t => {
+  for (const [balance, reason] of [[90, 'audit_only'], [100, 'native_only']]) await t.test(reason, async t => {
+    const f = fixture(t);
+    const ticket = f.ticket('ad-schedule');
+    const bar = f.ticket('ad-bar');
+    const { panelToken } = await f.controller.open(bar, { mode: 'bar' }, f.host);
+    await f.controller.open(ticket, { mode: 'schedule' }, f.host);
+    const schedule = args => f.schedule.handle(ticket, args);
+    const setBalance = value => f.controller.panel({ panelToken, action: 'set_balance', balance: value });
+    const options = { intervalSeconds: 60, maxRounds: 3, goal: 'Check', scope: 'Read', criteria: ['ok'] };
+    await setBalance(balance);
+    const blocked = balance === 90 ? /gear 4/ : /native-only/;
+    await assert.rejects(schedule({ action: 'create', ...options }), blocked);
+    await setBalance(70);
+    const created = await f.createSchedule(ticket, options);
+    await schedule({ action: 'armed', wake: created.wake, nativeTaskId: 'timer' });
+    await setBalance(balance);
+    f.advance(60_000);
+    assert.deepEqual(await schedule({ action: 'tick', wake: created.wake }), { status: 'paused', reason });
+    await assert.rejects(schedule({ action: 'resume' }), blocked);
+    await setBalance(70);
+    const resumed = await schedule({ action: 'resume' });
+    await schedule({ action: 'armed', wake: resumed.wake, nativeTaskId: 'next-timer' });
+    f.advance(60_000);
+    const run = await schedule({ action: 'tick', wake: resumed.wake });
+    assert.equal(run.status, 'running');
+    const report = { outcome: 'continue', checks: [], summary: 'More work' };
+    f.complete(run.threadId, run.turnId, JSON.stringify(report));
+    await setBalance(balance);
+    assert.deepEqual(await schedule({ action: 'result', runId: run.id }), { status: 'paused', reason, report });
+    assert.equal(f.controller.store.get(ticket.owner).schedule.pauseReason, reason);
+    assert.equal(f.controller.store.get(ticket.owner).schedule.wake, resumed.wake);
+  });
+});
+
+test('verified done schedules finalize after switching to gear 4 or 5', async t => {
+  for (const balance of [90, 100]) await t.test('balance ' + balance, async t => {
+    const f = fixture(t);
+    const ticket = f.ticket('ad-schedule');
+    await f.controller.open(ticket, { mode: 'schedule' }, f.host);
+    const created = await f.createSchedule(ticket, {
+      intervalSeconds: 60, maxRounds: 2, goal: 'Check tests', scope: 'Read', criteria: ['green'],
+    });
+    await f.schedule.handle(ticket, { action: 'armed', wake: created.wake, nativeTaskId: 'timer' });
+    f.advance(60_000);
+    const run = await f.schedule.handle(ticket, { action: 'tick', wake: created.wake });
+    f.controller.store.setDefaults({ balance });
+    assert.deepEqual(await f.schedule.handle(ticket, { action: 'result', runId: run.id }), { status: 'running' });
+    const report = { outcome: 'done', summary: 'Tests pass', checks: [{ criterion: 'green', passed: true, evidence: 'Exit code 0' }] };
+    f.complete(run.threadId, run.turnId, JSON.stringify(report));
+    const result = await f.schedule.handle(ticket, { action: 'result', runId: run.id, verified: true });
+    assert.deepEqual(result, { status: 'completed', report });
+    assert.equal(f.controller.store.get(ticket.owner).schedule.status, 'completed');
+  });
+});
+
+test('pausing a duplicate armed registration returns both native timer IDs for cancellation', async t => {
+  const f = fixture(t);
+  const ticket = f.ticket('ad-schedule');
+  await f.controller.open(ticket, { mode: 'schedule' }, f.host);
+  const created = await f.createSchedule(ticket, {
+    intervalSeconds: 60, goal: 'Check tests', scope: 'Read', criteria: ['green'],
+  });
+  const armed = nativeTaskId => f.schedule.handle(ticket, { action: 'armed', wake: created.wake, nativeTaskId });
+  assert.equal((await armed('first-timer')).status, 'armed');
+  f.controller.store.setDefaults({ balance: 90 });
+  assert.deepEqual(await armed('duplicate-timer'), {
+    status: 'paused', reason: 'audit_only', nativeTaskToCancel: 'duplicate-timer',
+    nativeTasksToCancel: ['first-timer', 'duplicate-timer'],
+  });
+  const schedule = f.controller.store.get(ticket.owner).schedule;
+  assert.equal(schedule.nativeTask, undefined);
+  assert.equal(schedule.status, 'paused');
 });
 
 test('PreInvocation handles zero-LLM /ad-exit, timer cancellation, and /ad-bar pre-enable', async t => {
@@ -2190,9 +2554,9 @@ test('global defaults persist, merge into new conversations, and keep explicit s
   await assert.rejects(f.controller.panel({ panelToken, action: 'save_defaults', model: 'missing' }), /unavailable/);
   await f.controller.panel({ panelToken, action: 'save_defaults', projectId: project.id, workspace: extra });
   const updated = await f.controller.panel({ panelToken, action: 'set_balance', balance: 82 });
-  assert.equal(updated.balance, 80);
+  assert.equal(updated.balance, 90);
   assert.deepEqual(updated.defaults, { projectId: project.id, projectName: project.name, workspace: extra,
-    roots: project.roots, model: 'model-1', effort: 'high', balance: 80 });
+    roots: project.roots, model: 'model-1', effort: 'high', balance: 90 });
   const reopened = new Store(f.folder, { readOnly: true });
   try { assert.deepEqual(reopened.getDefaults(), updated.defaults); } finally { reopened.close(); }
   assert.deepEqual(store.get('__defaults__').config, {});
@@ -2208,24 +2572,24 @@ test('global defaults persist, merge into new conversations, and keep explicit s
   const inherited = delegationReminder(event, f.folder).injectSteps[0].systemMessage.systemMessage;
   assert.match(inherited, /projectId="example-project"/);
   assert.ok(inherited.includes('roots=' + JSON.stringify(project.roots)));
-  assert.match(inherited, /model="model-1".*effort="high".*balance="80\/20"/);
+  assert.match(inherited, /model="model-1".*effort="high".*gear="4\/5 \(仅审计\)"/);
 
   const global = await f.controller.panel({ panelToken: directToken, action: 'set_balance', scope: 'defaults', balance: 65 });
-  assert.equal(global.defaults.balance, 65);
-  assert.equal(global.balance, 65);
+  assert.equal(global.defaults.balance, 70);
+  assert.equal(global.balance, 70);
   await f.controller.panel({ panelToken: directToken, action: 'set_balance', scope: 'session', balance: 30 });
-  assert.equal(store.getDefaults().balance, 65);
-  assert.equal(store.get('new').config.balance, 30);
+  assert.equal(store.getDefaults().balance, 70);
+  assert.equal(store.get('new').config.balance, 50);
   const tkt = f.ticket('ad', 'new');
   const opened = await f.controller.open(tkt, { mode: 'delegate', workspace: f.folder }, f.host);
   assert.equal(opened.project, null);
   assert.deepEqual(opened.config.roots, [f.folder]);
   assert.equal(opened.config.model, 'model-1');
   assert.equal(opened.config.effort, 'high');
-  assert.equal(opened.config.balance, 30);
+  assert.equal(opened.config.balance, 50);
   const reminder = delegationReminder(event, f.folder).injectSteps[0].systemMessage.systemMessage;
   assert.doesNotMatch(reminder, /example-project/);
-  assert.match(reminder, /balance="30\/70"/);
+  assert.match(reminder, /gear="2\/5 \(均衡协作\)"/);
   const run = await f.controller.task(tkt, { mode: 'inspect', prompt: 'Read the workspace.' });
   assert.equal(run.status, 'running');
   const threadArgs = f.calls.find(call => call.name === 'thread/start').args;
@@ -2269,7 +2633,7 @@ test('direct entrypoints stay defaults-only even with a live conversation, and h
   const defaultsToken = defaultsOnly._meta.panelToken;
   const saved = await host.request('tools/call', { name: 'panel_state',
     arguments: { panelToken: defaultsToken, action: 'save_defaults', balance: 55 } });
-  assert.equal(saved.structuredContent.defaults.balance, 55);
+  assert.equal(saved.structuredContent.defaults.balance, 50);
   const rejected = await host.request('tools/call', { name: 'panel_state',
     arguments: { panelToken: defaultsToken, action: 'enable' } });
   assert.equal(rejected.isError, true);
@@ -2279,25 +2643,25 @@ test('direct entrypoints stay defaults-only even with a live conversation, and h
   const other = f.ticket('ad-bar', 'different-conversation');
   f.controller.change(other.owner, state => {
     state.enabled = true;
-    state.config.balance = 80;
+    state.config.balance = 90;
     state.timeline = [{ source: 'Codex', text: 'Private session output' }];
   });
   const direct = await host.request('tools/call', { name: 'bar', arguments: {} });
   assert.equal(direct.structuredContent.enabled, false);
   assert.equal(direct.structuredContent.hasConversation, false);
   assert.deepEqual(direct.structuredContent.timeline, []);
-  assert.equal(direct.structuredContent.balance, 55);
+  assert.equal(direct.structuredContent.balance, 50);
   const balanced = await host.request('tools/call', { name: 'panel_state',
-    arguments: { panelToken: direct._meta.panelToken, action: 'set_balance', scope: 'session', balance: 30 } });
-  assert.equal(balanced.structuredContent.defaults.balance, 30);
-  assert.equal(f.controller.store.get(other.owner).config.balance, 80);
+    arguments: { panelToken: direct._meta.panelToken, action: 'set_balance', scope: 'session', balance: 5 } });
+  assert.equal(balanced.structuredContent.defaults.balance, 10);
+  assert.equal(f.controller.store.get(other.owner).config.balance, 90);
 
   const current = f.ticket('ad-bar', 'current-conversation');
   const { overwrite } = issueTicket(hostEvent(current, 'bar', {}, '/ad-bar'), () => openTickets(f.folder), f.folder);
   const bound = await host.request('tools/call', { name: 'bar', arguments: overwrite });
   assert.equal(bound.structuredContent.hasConversation, true);
   assert.equal(bound.structuredContent.enabled, true);
-  assert.equal(bound.structuredContent.balance, 30);
+  assert.equal(bound.structuredContent.balance, 10);
   assert.deepEqual(bound.structuredContent.timeline, []);
   assert.equal(f.controller.store.get(current.owner).enabled, true);
 });

@@ -135,6 +135,15 @@ export function normalizeCodexQuota(limits, account, updatedAt, error = null) {
   };
 }
 
+function quotaWindow(name) {
+  return /weekly/i.test(name) ? 'weekly' : /five[\s-]*hour|5[\s-]*h(?:our)?s?/i.test(name) ? '5h' : name;
+}
+
+function bucketKeys(group, ...names) {
+  const normalizedGroup = String(group ?? '').trim().toLowerCase();
+  return names.filter(Boolean).map(name => normalizedGroup + '\t' + quotaWindow(String(name).trim()).toLowerCase());
+}
+
 function parseAntigravityResponseRows(response) {
   if (typeof response !== 'string' || !response.trim()) return [];
   return response.split(/\r?\n/).flatMap(line => {
@@ -144,11 +153,9 @@ function parseAntigravityResponseRows(response) {
     if (!match) return [];
     const remainingPercent = percent(Number(match[1]));
     if (remainingPercent === null) return [];
-    const windowName = /weekly/i.test(parts[1]) ? 'weekly' : /five\s*hour|5\s*h/i.test(parts[1]) ? '5h' : parts[1];
+    const windowName = quotaWindow(parts[1]);
     return [{
-      group: parts[0],
-      bucketName: parts[1],
-      window: windowName,
+      key: bucketKeys(parts[0], parts[1])[0],
       label: [parts[0], windowName].filter(Boolean).join(' · '),
       remainingPercent,
       usedPercent: 100 - remainingPercent,
@@ -162,30 +169,34 @@ export function normalizeAntigravityQuota(payload, updatedAt) {
   const data = payload?.command?.data;
   const planName = data?.plan_name ?? data?.planName ?? null;
   const fallbackRows = parseAntigravityResponseRows(payload?.response);
+  const matchedRows = new Set();
+  const covered = new Set();
   const groupItems = (Array.isArray(data?.groups) ? data.groups : []).flatMap(group =>
     (Array.isArray(group?.buckets) ? group.buckets : []).flatMap(bucket => {
       if (!bucket || typeof bucket !== 'object') return [];
       const windowName = bucket.window || bucket.name;
       const hasIdentity = Boolean(bucket.id || windowName || bucket.reset_time || bucket.resetTime);
+      const keys = bucketKeys(group?.name, bucket.window, bucket.name, bucket.id);
+      const index = fallbackRows.findIndex(row => keys.includes(row.key));
+      const matched = fallbackRows[index];
       const fraction = bucket.remaining_fraction ?? bucket.remainingFraction;
-      let remainingPercent = percent(Number.isFinite(fraction) ? fraction * 100 : null);
-      if (remainingPercent === null && hasIdentity) {
-        const matched = fallbackRows.find(row =>
-          row.group.toLowerCase() === String(group?.name ?? '').toLowerCase() &&
-          (row.window.toLowerCase() === String(windowName ?? '').toLowerCase() ||
-            row.bucketName.toLowerCase() === String(bucket.name ?? '').toLowerCase()));
-        // Proto3 JSON omits 0.0 float values; keep identified buckets at 0% instead of dropping them.
-        remainingPercent = matched ? matched.remainingPercent : 0;
-      }
+      // Proto3 JSON omits 0.0 float values.
+      const remainingPercent = percent(Number.isFinite(fraction) ? fraction * 100 : null) ??
+        matched?.remainingPercent ?? (fraction == null && hasIdentity ? 0 : null);
       if (remainingPercent === null) return [];
+      if (matched) matchedRows.add(index);
+      for (const key of keys) covered.add(key);
       return [{
-        label: [group.name, windowName].filter(Boolean).join(' · '),
+        label: [group.name, windowName && quotaWindow(windowName)].filter(Boolean).join(' · '),
         remainingPercent, usedPercent: 100 - remainingPercent,
-        resetsAt: resetDate(bucket.reset_time ?? bucket.resetTime), detail: bucket.description ?? group.description ?? null,
+        resetsAt: resetDate(bucket.reset_time ?? bucket.resetTime) ?? matched?.resetsAt ?? null,
+        detail: bucket.description ?? group.description ?? null,
       }];
     }));
-  const items = groupItems.length ? groupItems : fallbackRows.map(({ label, remainingPercent, usedPercent, resetsAt, detail }) => ({
-    label, remainingPercent, usedPercent, resetsAt, detail,
+  const items = groupItems.concat(fallbackRows.flatMap(({ key, ...item }, index) => {
+    if (matchedRows.has(index) || covered.has(key)) return [];
+    covered.add(key);
+    return [item];
   }));
   const available = payload?.status === 'SUCCESS' && items.length > 0;
   const reported = payload?.error?.message ?? payload?.error ?? payload?.response;

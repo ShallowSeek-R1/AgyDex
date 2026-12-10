@@ -4,7 +4,7 @@
 
 # AgyDex
 
-**Sail to plan, hull to ship — coordinate a local OpenAI Codex App Server directly inside Google Antigravity.**
+**Sail to plan, hull to ship — a clean, lightweight collaboration plugin bridging Google Antigravity and local OpenAI Codex.**
 
 <p>
   <img src="https://img.shields.io/badge/version-2.5.0-c65d3b?style=flat-square" alt="Version 2.5.0" />
@@ -21,7 +21,7 @@
 
 ## Overview
 
-**AgyDex** is an open-source **Google Antigravity** plugin that bridges Antigravity’s conversational planning and orchestration (the sail) with a local **OpenAI Codex App Server** for deep code execution, native sandboxing, and backend audits (the hull).
+**AgyDex** is a clean, lightweight open-source **Google Antigravity** plugin that connects Antigravity’s conversational planning and orchestration (the sail) with a local **OpenAI Codex App Server** for deep code execution, native sandboxing, and backend audits (the hull).
 
 - **Conversation-scoped opt-in**: Disabled by default in every new conversation. Enable explicitly with `/ad-bar`, `/ad`, `/ad-plan`, or `/ad-schedule`, and return instantly to native Antigravity mode anytime via `/ad-exit`.
 - **Live Participation Slider (5%–100%)**: Shift work dynamically based on quota — from **5% / 95%** (minimal user chat in Antigravity, full Codex takeover) to **100% / 0%** (Antigravity native-only mode with hard bridge enforcement where Codex stays completely silent).
@@ -52,26 +52,13 @@
 
 | Area | Highlights |
 | --- | --- |
-| **Participation Slider (5%–100%)** | Drag the split bar anytime: **far left (5%–10%)** keeps Antigravity to minimal chat & handoffs while Codex handles exploration, coding, tests, and audits; **center (50%)** balances planning vs. execution; **far right (100% / 0%)** enforces Antigravity native-only mode in both hooks and bridge — rejecting all Codex tasks, steering, legacy binds, schedules, and dialogue. |
+| **Participation Slider (5%–100%)** | Drag the split bar anytime: **far left (5%–10%)** keeps Antigravity to minimal chat & handoffs while Codex handles exploration, coding, tests, and audits; **center (50%)** balances planning vs. execution; **far right (100% / 0%)** enforces Antigravity native-only mode in both hooks and bridge — rejecting all Codex tasks, steering, schedules, and dialogue. |
 | **Unified Quota & Telemetry** | Circular quota rings for all four **Antigravity** buckets (`Gemini Weekly`, `Gemini 5h`, `Claude·GPT Weekly`, `Claude·GPT 5h`) alongside both **Codex** windows (`5h`, `Weekly`), complete with live reset countdowns, token totals, cache hit rates, and context utilization. |
 | **Conversational Collaboration Stream** | Chat-bubble history of Antigravity ↔ Codex exchanges showing task kind, model, reasoning effort, token usage, and live execution phase, with a collapsible top bar and a **Defaults / Back to Conversation** toggle. |
 | **Native Permissions & Read-Only Isolation** | Writable runs (`execute`) preserve native Codex `default_permissions` profiles, sandbox settings, and approvals. Read-only runs (`plan`, `inspect`, `review`) enforce `read-only` sandboxing with configured MCP servers, plugins, and apps disabled — and unsubscribe before resuming writable turns so native tools restore cleanly. |
 | **Host-Backed Safety Gates** | Routine in-scope execution and mid-turn steering run without friction. High-risk/destructive operations and new schedules trigger Antigravity’s host-enforced `force_ask` confirmation bound to the exact argument digest. Mid-turn Codex questions and approvals open Antigravity’s native `ask_question` popup. |
 | **Smart Routing & Official Fallback** | Pure official configurations run with zero TCP probes and zero CLI overrides. Local loopback proxies (`localhost`, `127.0.0.0/8`, `::1`) are used natively when reachable; if unreachable, AgyDex verifies your native official login (even when a custom provider sets `requires_openai_auth = false`) and falls back cleanly to official endpoints, rechecking health safely between turns. |
-| **Legacy Threads & Scheduled Check-ins** | Bind and continue existing Codex threads with `/ad 继续旧任务` after workspace verification, or run bounded unattended check-ins with `/ad-schedule` backed by Antigravity native one-shot timers. |
-
----
-
-## Architecture
-
-```mermaid
-flowchart LR
-    U["User Chat (Antigravity)"] -->|"/ad-bar · /ad · /ad-plan · /ad-exit"| H["Lifecycle Hooks\nPreInvocation & PreToolUse"]
-    H -->|"Host tickets · force_ask · Participation"| M["agydex_bridge\nMCP Server & MCP App Panel"]
-    M <-->|"State · Write locks · Global defaults"| DB[("SQLite Runtime\nsessions & tickets")]
-    M <-->|"JSON-RPC over stdio\n(Native auth & fallback routing)"| C["Local Codex App Server\n(Read-only isolation / Native writable)"]
-    M -->|"agy usage --json"| Q["Unified Antigravity & Codex\nQuota Telemetry"]
-```
+| **Scheduled Check-ins & Recovery** | Run bounded unattended check-ins with `/ad-schedule` backed by Antigravity native one-shot timers, with persisted run recovery across bridge restarts. |
 
 ---
 
@@ -83,11 +70,24 @@ flowchart LR
 - **Codex CLI** installed and signed in (`codex` available on `PATH`)
 - **Google Antigravity** `>= 2.34` (with MCP Apps and plugin hooks support)
 
-### Install with `agy` CLI (Recommended)
+### Option 1: Let Antigravity Agent Install It Automatically (Recommended)
+
+Open a new Antigravity conversation and paste this prompt directly to let the agent verify prerequisites, validate, and install AgyDex for you:
+
+```text
+Please install the AgyDex plugin from https://github.com/ShallowSeek-R1/AgyDex.git by following these steps:
+1. Verify that Node.js (>= 22.13) and the `codex` CLI are available on this machine.
+2. Clone the repository into a temporary local directory and validate the plugin with `agy plugin validate ./plugin --strict`.
+3. Run `agy plugin install ./plugin` (or copy `./plugin` to `~/.gemini/config/plugins/agydex/` if the CLI install command is unavailable).
+4. Verify the installation with `agy plugin list` and clean up the temporary clone. Do NOT modify `~/.codex/config.toml` or `~/.gemini/config/config.json`.
+5. Report the result and remind me to refresh `agydex_bridge` in MCP Servers (or restart Antigravity).
+```
+
+### Option 2: Install via `agy` CLI
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/<your-username>/AgyDex.git
+git clone https://github.com/ShallowSeek-R1/AgyDex.git
 cd AgyDex
 
 # 2. Strictly validate the plugin bundle
@@ -100,7 +100,7 @@ agy plugin install ./plugin
 agy plugin list
 ```
 
-### Manual Installation
+### Option 3: Manual Installation
 
 Copy the contents of `plugin/` into your Antigravity plugins directory:
 
@@ -117,7 +117,6 @@ Then refresh `agydex_bridge` in **MCP Servers** (or restart Antigravity).
 | --- | --- |
 | `/ad-bar` | Enable delegation for the current conversation and open **Codex配置**, **参与度**, quota telemetry, and **协作流** in the side pane |
 | `/ad` | Enable delegation and hand off tasks to Codex |
-| `/ad 继续旧任务` | Discover and bind an existing Codex thread matching the current project/workspace |
 | `/ad-plan` | Run two-stage read-only planning (Antigravity discovery → Codex native `Plan`) |
 | `/ad-schedule` | Create, resume, or cancel an approved conversation-scoped periodic check |
 | `/ad-exit` | Disable delegation, interrupt active turns / cancel timers, and resume native Antigravity mode |

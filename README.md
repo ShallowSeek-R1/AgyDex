@@ -21,7 +21,7 @@
 
 ## 为什么做 AgyDex？
 
-**AgyDex** 是一款面向 **Google Antigravity** 的开源协同插件，将 Antigravity 的对话编排、架构规划能力（风帆）与本地 **OpenAI Codex App Server** 的深度代码执行、原生沙箱和代码审计能力（船体）无缝衔接在一起。
+**AgyDex** 是一款简洁、轻量化的 **Google Antigravity** 协同插件，将 Antigravity 的对话编排与规划能力（风帆）与本地 **OpenAI Codex App Server** 的深度代码执行、原生沙箱与代码审计能力（船体）无缝衔接在一起。
 
 - **按对话显式开启**：每个新对话默认关闭委派，不干扰日常原生使用；调用 `/ad-bar`、`/ad`、`/ad-plan` 或 `/ad-schedule` 才激活当前会话，随时 `/ad-exit` 秒切回 Antigravity 原生模式。
 - **动态调节参与度（5%–100%）**：根据两边模型剩余额度实时拖动滑块，自由在「Codex 全面承接」与「Antigravity 原生全权接管（Codex 零执行、零对话）」之间切换。
@@ -58,20 +58,7 @@
 | **原生权限与只读隔离** | 可写任务（`execute`）完整保留本机 Codex 的权限配置档（`default_permissions`）、沙箱策略和审批流；只读任务（`plan` / `inspect` / `review`）强制 `read-only` 沙箱并禁用已配置的 MCP servers、插件和 Apps，切回可写前自动解除订阅以完整恢复原生工具链。 |
 | **宿主级安全门禁** | 常规范围内的执行与回合内补充指令（`steer`）直接丝滑推进；高风险/破坏性操作与新建巡检由 `PreToolUse` 触发 Antigravity **宿主强制弹窗确认**（不可绕过）；Codex 回合中提出的澄清问题与审批请求自动映射至内置 `ask_question` 弹窗。 |
 | **智能路由与直连兜底** | 纯官方配置零探测、零覆写；若配置了本地回环代理（`openai_base_url` / `chatgpt_base_url` / 自定义 Provider），优先走本地代理；当本地监听不可达时自动验证原生官方登录并回退至官方直连，且在回合间隙自动检测恢复。 |
-| **旧线程续接与定时巡检** | 支持 `/ad 继续旧任务` 校验工作区后接续原有 Codex 线程；支持 `/ad-schedule` 基于 Antigravity 原生一次性计时器按核准轮数无人值守巡检，重启后可从持久化运行 ID 恢复核实。 |
-
----
-
-## 工作架构
-
-```mermaid
-flowchart LR
-    U["用户对话 (Antigravity)"] -->|"/ad-bar · /ad · /ad-plan · /ad-exit"| H["Lifecycle Hooks\nPreInvocation & PreToolUse"]
-    H -->|"宿主票据 / 强制确认 / 参与度注入"| M["agydex_bridge\nMCP Server & MCP App 侧栏"]
-    M <-->|"状态 · 写锁 · 默认配置"| DB[("SQLite Runtime\nsessions & tickets")]
-    M <-->|"JSON-RPC over stdio\n(原生登录 · 自动路由回退)"| C["本地 Codex App Server\n(只读隔离 / 原生可写沙箱)"]
-    M -->|"agy usage --json"| Q["Antigravity & Codex\n统一配额遥测"]
-```
+| **定时巡检与断线恢复** | 支持 `/ad-schedule` 基于 Antigravity 原生一次性计时器按核准轮数无人值守巡检，重启后可从持久化运行 ID 恢复核实，避免重复提交任务。 |
 
 ---
 
@@ -83,11 +70,24 @@ flowchart LR
 - **Codex CLI**（已通过官方账号或你配置的方式完成登录，终端可执行 `codex`）
 - **Google Antigravity**（桌面端 `>= 2.34` 以支持 MCP Apps 侧边面板与插件 Hooks）
 
-### 方式一：通过 `agy` CLI 安装（推荐）
+### 方式一：让 Antigravity Agent 自动安装（最推荐）
+
+直接打开一个 Antigravity 对话，把下面这段提示词复制发给 Agent，让它自动完成环境检查、拉取、校验与安装：
+
+```text
+请帮我安装 GitHub 仓库 https://github.com/ShallowSeek-R1/AgyDex.git 中的 AgyDex 插件，步骤如下：
+1. 检查本机 Node.js 版本（需 >= 22.13）以及 codex CLI 是否可用；
+2. 将该仓库克隆到本地临时目录，并对 ./plugin 运行 `agy plugin validate ./plugin --strict` 进行严格校验；
+3. 校验通过后执行 `agy plugin install ./plugin` 完成安装（若 CLI 不可用，则将 ./plugin 目录完整复制到 ~/.gemini/config/plugins/agydex/）；
+4. 用 `agy plugin list` 核实安装结果并清理临时克隆目录，全程不要修改我的 ~/.codex/config.toml 或 ~/.gemini/config/config.json；
+5. 完成后告诉我结果，并提醒我刷新 MCP Servers 中的 agydex_bridge（或重启 Antigravity）以生效。
+```
+
+### 方式二：通过 `agy` CLI 手动安装
 
 ```bash
 # 1. 克隆仓库
-git clone https://github.com/<你的用户名>/AgyDex.git
+git clone https://github.com/ShallowSeek-R1/AgyDex.git
 cd AgyDex
 
 # 2. 严格校验插件清单与目录结构
@@ -100,7 +100,7 @@ agy plugin install ./plugin
 agy plugin list
 ```
 
-### 方式二：手动复制到插件目录
+### 方式三：手动复制到插件目录
 
 将仓库中的 `plugin/` 文件夹内容直接复制到 Antigravity 插件目录：
 
@@ -117,7 +117,6 @@ agy plugin list
 | --- | --- |
 | `/ad-bar` | 启用当前对话的 AgyDex 委派，并在右侧栏打开 **Codex配置**、**参与度**、**额度与遥测** 与 **协作流** |
 | `/ad` | 显式启用当前对话并委派 Codex 执行任务 |
-| `/ad 继续旧任务` | 列出当前项目/工作区匹配的既有 Codex 线程，核验后绑定并续接 |
 | `/ad-plan` | 进入双阶段只读规划：Antigravity 澄清需求 → Codex 原生只读 `Plan` 输出完整方案 |
 | `/ad-schedule` | 创建、恢复或取消带轮数上限的无人值守定时巡检 |
 | `/ad-exit` | 立即关闭当前对话委派，中止活跃回合、取消巡检计时器并切回 Antigravity 原生执行模式 |
@@ -156,21 +155,7 @@ agy plugin list
 2. Codex 在隔离外部 MCP/插件的只读沙箱中调用原生 `Plan` 生成可执行方案；如遇设计分歧，会通过 Antigravity 内置 `ask_question` 弹窗向你确认。
 3. 方案确认后，只需回复「按计划开始实施」，即可在同一对话无缝进入可写执行并运行 `review` 代码审计。
 
-### 示例 4：续接历史 Codex 会话
-
-```text
-/ad 继续旧任务
-```
-
-或直接附带线程 ID：
-
-```text
-/ad 继续旧任务，线程 ID 是 <thread-id>，继续补完剩余的集成测试
-```
-
-AgyDex 会先校验该线程与当前选定项目/工作区是否一致，确认后绑定并在原上下文基础上继续推进。
-
-### 示例 5：秒切回原生模式
+### 示例 4：秒切回原生模式
 
 ```text
 /ad-exit

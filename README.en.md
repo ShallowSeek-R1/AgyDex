@@ -23,28 +23,47 @@
 
 **AgyDex** is a clean, lightweight open-source **Google Antigravity** plugin that connects Antigravity’s conversational planning and orchestration (the sail) with a local **OpenAI Codex App Server** for deep code execution, native sandboxing, and backend audits (the hull).
 
-- **Conversation-scoped opt-in**: Disabled by default in every new conversation. Enable explicitly with `/ad-bar`, `/ad`, `/ad-plan`, or `/ad-schedule`, and return instantly to native Antigravity mode anytime via `/ad-exit`.
-- **Five participation gears** let you choose how much work to delegate. Balanced is the default.
-- **Zero-dependency, native-first**: Uses built-in Node.js `node:sqlite`, honors your native `~/.codex/config.toml` permissions and login for writable tasks, and isolates external MCP servers/plugins/apps on read-only turns.
+- **Lightweight & conversation-scoped opt-in**: Zero third-party npm dependencies (built on Node.js `node:sqlite`). Disabled by default in every new conversation; enable explicitly with `/ad-bar`, `/ad`, `/ad-plan`, or `/ad-schedule`, and return instantly to native mode via `/ad-exit`.
+- **Five participation gears for dynamic token control**: Switch cleanly across `1 Full Codex`, `2 Balanced` (default), `3 Execute & Audit`, `4 Audit Only`, and `5 Native Only` to shift token consumption between Antigravity and Codex on the fly, backed by hard bridge enforcement.
+- **Independent audit & triage loop**: Audit complex plans on demand and run independent read-only Codex `review` after substantive changes. Antigravity verifies each finding against actual code and user intent, batches valid fixes, rejects false alarms with reasons, and caps convergence at 2 rounds.
+- **Zero-intrusion native permissions**: Writable tasks honor your native `~/.codex/config.toml` permissions and login, while read-only turns isolate external MCP servers, plugins, and apps.
 
 ---
 
 ## Panel Preview
+
+<p align="center">
+  <img src="docs/images/workspace-preview.png" alt="Google Antigravity chat alongside AgyDex v2.6.0 side panel" width="100%" />
+  <br />
+  <sub><b>Workspace Showcase</b> · Antigravity main conversation and audit triage on the left; live AgyDex 5-gear control, dual-provider quota rings, and collaboration stream on the right</sub>
+</p>
 
 <table>
   <tr>
     <td align="center" width="50%">
       <img src="docs/images/panel-light.png" alt="AgyDex Light Side Panel" />
       <br />
-      <sub><b>Light Theme</b> · Gear 2 Balanced · 4 Antigravity + 2 Codex Example Quotas</sub>
+      <sub><b>Light Theme</b> · Gear 2 Balanced · 4 Antigravity + 2 Codex Quota Rings</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/images/panel-dark.png" alt="AgyDex Dark Side Panel" />
       <br />
-      <sub><b>Dark Theme</b> · Gear 4 Audit Only · Example Collaboration Stream</sub>
+      <sub><b>Dark Theme</b> · Gear 4 Audit Only · Independent Review & Collaboration Stream</sub>
     </td>
   </tr>
 </table>
+
+---
+
+## Five Participation Gears & Audit Loop
+
+| Gear | Antigravity Role | Codex Role | Bridge Hard Enforcement |
+| --- | --- | --- | --- |
+| **1 全权 (Full Codex)** | User dialogue, intent clarification, host approvals, audit triage | All reading, search, planning, implementation, tests, and audits | All modes allowed |
+| **2 均衡 (Balanced, default)** | Planning, task breakdown, orchestration, targeted verification, audit triage | Execution, multi-file edits, builds/tests, audits (plus heavy research/planning as needed) | All modes allowed |
+| **3 执审 (Execute & Audit)** | Dialogue, codebase exploration, planning, docs, audit triage | Strictly `execute` and read-only `review` | Blocks `inspect` and `plan` |
+| **4 仅审 (Audit Only)** | Dialogue, exploration, planning, native implementation, tests, audit triage & fixes | Strictly read-only `review` (with read-only fallback outside Git repos) | Blocks writes, `inspect`, `plan`, `steer`, schedules, legacy bind |
+| **5 原生 (Native Only)** | Handles 100% of work natively | Completely silent (zero delegation, zero Codex RPCs) | Blocks all Codex calls |
 
 ---
 
@@ -118,8 +137,8 @@ Then refresh `agydex_bridge` in **MCP Servers** (or restart Antigravity).
 | --- | --- |
 | `/ad-bar` | Enable delegation for the current conversation and open **Codex配置**, **参与度**, quota telemetry, and **协作流** in the side pane |
 | `/ad` | Enable delegation and hand off tasks to Codex |
-| `/ad-plan` | Run two-stage read-only planning (Antigravity discovery → Codex native `Plan`) |
-| `/ad-schedule` | Create, resume, or cancel an approved conversation-scoped periodic check |
+| `/ad-plan` | Plan according to the active gear (Codex read-only `Plan` available in gears 1–2; native planning in gears 3–5; optional `review` audit on complex plans) |
+| `/ad-schedule` | Create, resume, or cancel an approved periodic check in gears 1–3 (gears 4–5 pause and block new schedules) |
 | `/ad-exit` | Disable delegation, interrupt active turns / cancel timers, and resume native Antigravity mode |
 
 > **Tip**: You can also open **AgyDex** from the side pane’s **`+`** menu to view live quota and edit **Global Defaults**, then click **绑定当前对话** to bind the current conversation via `/ad-bar`.
@@ -136,9 +155,10 @@ Investigate why session refresh fails on reconnect, fix the root cause, and add 
 Antigravity orchestrates and reviews while Codex reads, edits, and tests inside your selected project — with every turn logged in the side panel’s collaboration stream.
 
 ### 2. Adjusting Participation on the Fly
-- Choose **1 全权** to delegate exploration, planning, edits, and testing to Codex.
+- Choose **1 全权** to delegate exploration, planning, edits, and testing to Codex when conserving Antigravity quota.
+- Choose **3 执审** to handle exploration and planning in Antigravity while reserving Codex strictly for execution and review.
 - Choose **4 仅审** for an independent Codex review while Antigravity implements and triages findings natively.
-- Choose **5 原生** to work in Antigravity. The bridge requests interruption of any active Codex run and blocks new delegation.
+- Choose **5 原生** to work entirely in Antigravity. The bridge requests interruption of any active Codex run and blocks new delegation.
 
 ### 3. Plan Before Implementing
 ```text
@@ -157,7 +177,7 @@ When idle, the `PreInvocation` hook disables delegation immediately with zero ex
 ## Development & Verification
 
 ```bash
-# Run the full automated test suite (106 tests, offline, disposable SQLite & mocked RPC)
+# Run the full automated test suite (135 tests, offline, disposable SQLite & mocked RPC)
 node --test tests/agydex.test.mjs
 
 # Validate plugin manifest, hooks, skills, and MCP config

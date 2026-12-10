@@ -1,0 +1,1165 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgyDex</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: #faf9f5;
+    --card: #ffffff;
+    --inset: #f4f1ea;
+    --inset-hover: #ece7dc;
+    --border: #e6e1d6;
+    --border-strong: #d5cfc1;
+    --ink: #1f1e1c;
+    --muted: #6c685f;
+    --subtle: #8f8a7f;
+    --accent: #c65d3b;
+    --accent-hover: #b14e2e;
+    --accent-ink: #ffffff;
+    --sail: #d97757;
+    --sail-deep: #c05635;
+    --sail-tint: #fbf1ec;
+    --codex: #3b6e8c;
+    --codex-deep: #2a536c;
+    --codex-tint: #eef4f7;
+    --hull: #30364e;
+    --green: #267352;
+    --green-tint: #e8f4ee;
+    --ochre: #b77416;
+    --ochre-tint: #fbf3e4;
+    --shadow: 0 1px 2px rgba(31, 30, 28, 0.04);
+    --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    --sans: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+    --serif: Georgia, "Songti SC", "Noto Serif SC", serif;
+    font: 12px/1.45 var(--sans);
+    background: var(--page);
+    color: var(--ink);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --page: #1a1917;
+      --card: #23221f;
+      --inset: #2c2a26;
+      --inset-hover: #35332e;
+      --border: rgba(255, 248, 235, 0.09);
+      --border-strong: rgba(255, 248, 235, 0.16);
+      --ink: #f1eee8;
+      --muted: #a19b90;
+      --subtle: #7c776d;
+      --accent: #d46b49;
+      --accent-hover: #e07b5a;
+      --accent-ink: #ffffff;
+      --sail: #e28463;
+      --sail-deep: #c96240;
+      --sail-tint: rgba(226, 132, 99, 0.13);
+      --codex: #6298b8;
+      --codex-deep: #437694;
+      --codex-tint: rgba(98, 152, 184, 0.14);
+      --hull: #414a68;
+      --green: #64c297;
+      --green-tint: rgba(100, 194, 151, 0.14);
+      --ochre: #e3b45a;
+      --ochre-tint: rgba(227, 180, 90, 0.14);
+      --shadow: none;
+    }
+  }
+  :root[data-theme="dark"] {
+    --page: #1a1917;
+    --card: #23221f;
+    --inset: #2c2a26;
+    --inset-hover: #35332e;
+    --border: rgba(255, 248, 235, 0.09);
+    --border-strong: rgba(255, 248, 235, 0.16);
+    --ink: #f1eee8;
+    --muted: #a19b90;
+    --subtle: #7c776d;
+    --accent: #d46b49;
+    --accent-hover: #e07b5a;
+    --accent-ink: #ffffff;
+    --sail: #e28463;
+    --sail-deep: #c96240;
+    --sail-tint: rgba(226, 132, 99, 0.13);
+    --codex: #6298b8;
+    --codex-deep: #437694;
+    --codex-tint: rgba(98, 152, 184, 0.14);
+    --hull: #414a68;
+    --green: #64c297;
+    --green-tint: rgba(100, 194, 151, 0.14);
+    --ochre: #e3b45a;
+    --ochre-tint: rgba(227, 180, 90, 0.14);
+    --shadow: none;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { width: 100%; height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; padding: 8px 10px; overflow: hidden; background: var(--page); color: var(--ink); }
+  .shell { display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; margin: 0 auto; }
+  main { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 7px; }
+  h1, h2, h3, p, ul { margin: 0; }
+  h1 { font: 600 15.5px/1.1 var(--serif); letter-spacing: -0.02em; }
+  h2 { font-size: 11.5px; font-weight: 650; letter-spacing: -0.01em; }
+  h3 { font-size: 11px; font-weight: 640; }
+
+  .topbar, .brand, .actions, .card-head, .provider-head, .usage-inline, .balance-head, .clash-row, .bubble-meta, #run-status {
+    display: flex; align-items: center; gap: 7px;
+  }
+  .topbar, .card-head, .provider-head, .balance-head { justify-content: space-between; flex-wrap: wrap; }
+  .topbar { flex: none; padding: 0 2px 7px; gap: 5px 8px; }
+  .brand { gap: 8px; flex-wrap: wrap; }
+  .actions { justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+
+  .logo-mark {
+    display: inline-grid; place-items: center; width: 28px; height: 28px;
+    border-radius: 8px; background: var(--card); border: 1px solid var(--border);
+    box-shadow: var(--shadow); flex: none;
+  }
+  .logo-mark svg { width: 23px; height: 23px; display: block; }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%;
+    padding: 1.5px 6.5px; border: 1px solid var(--border); border-radius: 999px;
+    background: var(--inset); color: var(--muted); font-size: 10px; line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+  .pill.enabled { background: var(--green-tint); border-color: transparent; color: var(--green); font-weight: 600; }
+  .pill.route[data-route="proxy"] { background: var(--sail-tint); border-color: transparent; color: var(--accent); font-weight: 560; }
+  .pill.route[data-route="custom"] { background: var(--ochre-tint); border-color: transparent; color: var(--ochre); font-weight: 560; }
+  .pill.route[data-route="official"] { background: var(--codex-tint); border-color: transparent; color: var(--codex); font-weight: 560; }
+  .mono, time, .number, .ring-percent, .share { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .muted, time { color: var(--muted); }
+  .note { font-size: 12px; overflow-wrap: anywhere; }
+  .feedback { flex-basis: 100%; font-size: 12px; color: var(--muted); }
+  .feedback:empty { display: none; }
+
+  .card {
+    min-width: 0; background: var(--card); border: 1px solid var(--border);
+    border-radius: 13px; box-shadow: var(--shadow);
+  }
+
+  button {
+    appearance: none; border: 1px solid var(--border); border-radius: 8px;
+    background: var(--card); color: var(--ink); font: 560 11px/1.2 var(--sans);
+    padding: 3.5px 8px; cursor: pointer;
+  }
+  button:enabled:hover { background: var(--inset); border-color: var(--border-strong); }
+  button:disabled, select:disabled { opacity: 0.52; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .primary {
+    background: var(--accent); color: var(--accent-ink); border-color: transparent;
+    padding: 4.5px 11px; font-weight: 620;
+  }
+  .primary:enabled:hover { background: var(--accent-hover); border-color: transparent; color: var(--accent-ink); }
+  .quiet { background: var(--inset); border-color: transparent; color: var(--ink); }
+  .quiet:enabled:hover { background: var(--inset-hover); border-color: transparent; }
+  .danger-quiet { background: var(--inset); border-color: transparent; color: var(--muted); }
+  .danger-quiet:enabled:hover { background: var(--sail-tint); color: var(--accent); border-color: transparent; }
+  .warn-quiet { background: var(--ochre-tint); border-color: transparent; color: var(--ochre); font-weight: 620; }
+
+  .balance-card { flex: none; padding: 7px 11px; }
+  .balance-head { margin-bottom: 4px; }
+  .balance-title { display: flex; align-items: center; gap: 7px; }
+  .balance-summary { font-size: 11.5px; color: var(--muted); }
+  .clash-row { gap: 10px; align-items: center; }
+  .beam-end { display: inline-flex; align-items: center; gap: 5px; flex: none; font-size: 12px; font-weight: 600; }
+  .beam-end .dot { width: 7px; height: 7px; border-radius: 999px; flex: none; }
+  .beam-end.agy .dot { background: var(--sail); }
+  .beam-end.codex .dot { background: var(--codex); }
+  .beam-end .share { font-size: 11.5px; color: var(--muted); min-width: 32px; }
+  .beam-end.agy .share { text-align: left; }
+  .beam-end.codex .share { text-align: right; }
+
+  .clash-track-wrap {
+    position: relative; flex: 1; min-width: 110px; height: 18px;
+    display: flex; align-items: center; --split: 50%;
+  }
+  .clash-track {
+    position: relative; width: 100%; height: 7px; border-radius: 999px;
+    overflow: hidden; background: var(--inset); border: 1px solid var(--border);
+  }
+  .beam-agy {
+    position: absolute; inset: 0 auto 0 0; width: var(--split);
+    background: linear-gradient(90deg, var(--sail-deep), var(--sail));
+  }
+  .beam-codex {
+    position: absolute; inset: 0 0 0 auto; width: calc(100% - var(--split));
+    background: linear-gradient(270deg, var(--codex-deep), var(--codex));
+  }
+  .clash-center-mark {
+    position: absolute; left: 50%; top: 0; bottom: 0; width: 1px;
+    background: rgba(255, 255, 255, 0.55); pointer-events: none;
+  }
+  .clash-core {
+    position: absolute; left: clamp(7px, var(--split), calc(100% - 7px)); top: 50%; transform: translate(-50%, -50%);
+    width: 14px; height: 14px; border-radius: 999px; background: var(--card);
+    border: 2px solid var(--ink); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+    pointer-events: none;
+  }
+  .clash-core::after {
+    content: ""; position: absolute; inset: 3px; border-radius: 999px;
+    background: linear-gradient(90deg, var(--sail) 50%, var(--codex) 50%);
+  }
+  #balanceSlider {
+    position: absolute; inset: 0; width: 100%; height: 100%; margin: 0;
+    opacity: 0; cursor: ew-resize;
+  }
+  .clash-track-wrap:has(#balanceSlider:focus-visible) .clash-track { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+  .upper {
+    flex: 0 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(165px, 0.84fr) minmax(225px, 1.16fr);
+    gap: 7px; align-items: stretch; max-height: 44%; overflow: auto;
+  }
+  .settings, .telemetry { min-height: 0; overflow: auto; padding: 7px 9px; }
+  .card-head { margin-bottom: 5px; }
+
+  form { display: grid; gap: 4.5px; }
+  .field { display: grid; gap: 2px; }
+  .field-label { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+  .select-wrap { position: relative; display: flex; align-items: center; }
+  .select-wrap select {
+    appearance: none; width: 100%; min-width: 0;
+    padding: 4px 24px 4px 8px; border: 1px solid var(--border); border-radius: 8px;
+    background: var(--inset); color: var(--ink); font: 11.5px/1.35 var(--sans);
+  }
+  .select-wrap select:enabled:hover { border-color: var(--border-strong); background: var(--inset-hover); }
+  .select-chevron {
+    position: absolute; right: 9px; width: 13px; height: 13px;
+    color: var(--muted); pointer-events: none;
+  }
+  .roots {
+    max-height: 38px; overflow: auto; padding: 3px 6px;
+    border-radius: 8px; background: var(--page); border: 1px solid var(--border);
+  }
+  .roots ul { list-style: none; padding: 0; display: grid; gap: 2px; }
+  .roots li { font: 10px/1.4 var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+  .form-footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 2px; }
+
+  .provider-panel {
+    padding: 4.5px 6.5px; border-radius: 9px; background: var(--page); border: 1px solid var(--border);
+  }
+  .provider-panel + .provider-panel { margin-top: 4px; }
+  .provider-head { margin-bottom: 3px; gap: 2.5px 5px; }
+  .provider-name { display: inline-flex; align-items: center; gap: 5px; }
+  .provider-dot { width: 6px; height: 6px; border-radius: 999px; flex: none; }
+  .provider-dot.agy { background: var(--sail); }
+  .provider-dot.codex { background: var(--codex); }
+  .usage-inline { flex-wrap: wrap; gap: 3px; justify-content: flex-end; }
+  .metric-chip {
+    display: inline-flex; align-items: center; gap: 3px;
+    padding: 1px 5px; border-radius: 6px; background: var(--card);
+    border: 1px solid var(--border); font-size: 10px; color: var(--muted);
+  }
+  .metric-chip .number { color: var(--ink); font-weight: 640; }
+
+  .rings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3.5px; }
+  .quota-cell {
+    display: flex; align-items: center; gap: 3.5px; min-width: 0;
+    padding: 2px 4px; border-radius: 7px; background: var(--card); border: 1px solid var(--border);
+  }
+  .ring { display: grid; place-items: center; flex: none; width: 28px; height: 28px; color: var(--green); }
+  .ring.low { color: var(--ochre); }
+  .ring > * { grid-area: 1 / 1; }
+  .ring svg { width: 100%; height: 100%; }
+  .ring circle { fill: none; stroke-width: 2.5; }
+  .ring .track { stroke: var(--inset); }
+  .ring .value { stroke: currentColor; stroke-linecap: round; transform: rotate(-90deg); transform-origin: center; }
+  .ring-percent { color: var(--ink); font-size: 8.5px; font-weight: 700; }
+  .quota-meta-col { min-width: 0; display: grid; gap: 1px; }
+  .quota-label { font-size: 9.5px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; line-height: 1.25; }
+  .quota-cell time { display: block; font-size: 9px; color: var(--muted); line-height: 1.2; }
+  .credits { margin-top: 4px; font-size: 10.5px; }
+
+  .chat { flex: 1; min-height: 55vh; display: flex; flex-direction: column; overflow: hidden; }
+  .chat-head {
+    flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 5px 10px; border-bottom: 1px solid var(--border);
+  }
+  #activity { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: 8px 10px; }
+  #defaultsNotice { padding: 6px 10px; }
+  .shell[data-defaults] .upper { max-height: none; }
+  .shell[data-collapsed]:not([data-defaults]) :is(.balance-card, .upper) { display: none; }
+  .messages { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+  .bubble {
+    max-width: min(90%, 740px); min-width: 0; padding: 9px 12px 9px 14px;
+    border-radius: 12px 12px 12px 4px; border: 1px solid var(--border);
+    box-shadow: inset 3px 0 0 var(--codex); background: var(--card);
+  }
+  .bubble.agy {
+    align-self: flex-end; padding: 9px 14px 9px 12px;
+    border-radius: 12px 12px 4px 12px;
+    border: 1px solid color-mix(in srgb, var(--sail) 22%, transparent);
+    box-shadow: inset -3px 0 0 var(--sail);
+    background: var(--sail-tint);
+  }
+  .bubble-meta { flex-wrap: wrap; gap: 5px; }
+  .sender { font-weight: 700; color: var(--ink); background: var(--card); }
+  .bubble.agy .sender { color: var(--accent); }
+  .bubble-meta time { margin-inline-start: auto; font-size: 11px; }
+  .bubble-body { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+  .toggle {
+    margin-top: 5px; padding: 0; background: transparent; border: 0;
+    color: var(--accent); font-size: 11.5px; font-weight: 600;
+  }
+  .toggle:enabled:hover { background: transparent; text-decoration: underline; }
+  .empty { padding: 20px 0; text-align: center; font-size: 12.5px; }
+  #run-status {
+    flex: none; padding: 7px 14px; border-top: 1px solid var(--border);
+    background: var(--page); flex-wrap: wrap;
+  }
+  #livePhase { color: var(--ink); font-size: 12px; font-weight: 620; }
+  #liveThread { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
+
+  @media (height < 560px) {
+    body { height: auto; min-height: 100%; overflow: auto; }
+    main, .chat { flex: none; }
+    .upper { max-height: none; }
+    #activity { max-height: 55vh; min-height: 180px; }
+  }
+  @media (width < 460px) {
+    .upper { grid-template-columns: 1fr; }
+    .settings, .telemetry { overflow: visible; }
+    .clash-row { flex-wrap: wrap; }
+    .clash-track-wrap { order: 3; flex-basis: 100%; }
+  }
+  @media (width < 320px) {
+    .rings { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+<header class="topbar">
+  <div class="brand">
+    <span class="logo-mark" aria-hidden="true">
+      <svg viewBox="0 0 36 36" fill="none">
+        <defs><path id="knotPetal" d="M0-1.12-.88-1.62V-3.13L0-3.64 1.24-2.92V-.72"/></defs>
+        <path d="M5.4 19.6 14.2 7.1C19.5-.7 27.7 1.3 28.9 8.9l1.1 7.5-5.4 1.4-1.4-7.9c-.6-3.1-3.4-3.2-5.6-.2l-6.2 8.5Z" fill="var(--sail)"/>
+        <path d="M10 18.5 16.3 9c3.5-5.1 8.1-4.2 8.8.2l1.3 8.2-1.8.4-1.4-7.9c-.6-3.1-3.4-3.2-5.6-.2l-6.2 8.5Z" fill="#f6ad90"/>
+        <path d="M4 21.4 33 17.9a.7.7 0 0 1 .7 1.1c-2.5 4-5.5 7.4-9.8 9.7L9.1 30c-2.4.2-4.9-3-6-7.5-.1-.5.3-1 .9-1.1Z" fill="var(--hull)"/>
+        <g transform="translate(20 24.15) rotate(-12)" stroke="#faf9f5" stroke-width=".62" stroke-linecap="round" stroke-linejoin="round">
+          <use href="#knotPetal"/><use href="#knotPetal" transform="rotate(60)"/><use href="#knotPetal" transform="rotate(120)"/>
+          <use href="#knotPetal" transform="rotate(180)"/><use href="#knotPetal" transform="rotate(240)"/><use href="#knotPetal" transform="rotate(300)"/>
+        </g>
+        <path d="M2.5 33.7c5.6-2.8 9.7-2.9 15-2.5 5.8.4 10.6-.7 15.7-3.3-4.4 4-10.1 5.6-15.9 5.1-5.4-.5-9.5-.1-14.8.7Z" fill="var(--codex)"/>
+      </svg>
+    </span>
+    <h1>AgyDex</h1>
+    <span id="state" class="pill">未启用</span>
+    <span id="route" class="pill route">未连接</span>
+    <span id="schedule" class="pill" hidden></span>
+  </div>
+  <div class="actions">
+    <button id="bindConversation" class="primary" type="button" hidden>绑定当前对话</button>
+    <button id="defaultsToggle" class="quiet" type="button" hidden>默认配置</button>
+    <button id="enable" class="primary" type="button" hidden>启用委派</button>
+    <button id="interrupt" class="warn-quiet" type="button" hidden>中止</button>
+    <button id="newThread" class="quiet" type="button" hidden>新线程</button>
+    <button id="disable" class="danger-quiet" type="button" hidden>退出</button>
+  </div>
+  <p id="actionFeedback" class="feedback" role="status"></p>
+</header>
+
+<main>
+  <section id="participation" class="card balance-card" aria-labelledby="balance-title">
+    <div class="balance-head">
+      <div class="balance-title">
+        <h2 id="balance-title">参与度</h2>
+      </div>
+      <span id="balanceSummary" class="balance-summary">Antigravity 规划 · Codex 执行</span>
+    </div>
+    <div class="clash-row">
+      <span class="beam-end agy"><span class="dot"></span>Antigravity <span id="agyShare" class="share">50%</span></span>
+      <div id="clashWrap" class="clash-track-wrap">
+        <div class="clash-track" aria-hidden="true">
+          <div class="beam-agy"></div>
+          <div class="beam-codex"></div>
+          <div class="clash-center-mark"></div>
+        </div>
+        <div class="clash-core" aria-hidden="true"></div>
+        <input id="balanceSlider" type="range" min="5" max="100" step="5" value="50" aria-label="Antigravity 与 Codex 参与度">
+      </div>
+      <span class="beam-end codex"><span id="codexShare" class="share">50%</span> Codex<span class="dot"></span></span>
+    </div>
+  </section>
+
+  <div id="upperPanels" class="upper">
+    <section class="card settings" aria-labelledby="settings-title">
+      <header class="card-head">
+        <h2 id="settings-title">Codex配置</h2>
+        <span id="catalog" class="pill" hidden></span>
+      </header>
+      <form id="config">
+        <label class="field">
+          <span class="field-label">项目</span>
+          <span class="select-wrap">
+            <select id="project" disabled></select>
+            <svg class="select-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+        </label>
+        <div id="projectRoots" class="roots" hidden><ul aria-label="绑定目录"></ul></div>
+        <label class="field">
+          <span class="field-label">模型</span>
+          <span class="select-wrap">
+            <select id="model" disabled></select>
+            <svg class="select-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+        </label>
+        <label class="field">
+          <span class="field-label">推理强度</span>
+          <span class="select-wrap">
+            <select id="effort" disabled></select>
+            <svg class="select-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+        </label>
+        <div class="form-footer">
+          <button id="apply" class="primary" disabled>应用配置</button>
+          <p id="feedback" class="feedback" role="status"></p>
+        </div>
+      </form>
+    </section>
+
+    <section class="card telemetry" aria-labelledby="quota-title">
+      <header class="card-head">
+        <h2 id="quota-title">额度与遥测</h2>
+        <div class="actions">
+          <time id="quotaTime" class="pill" title="额度更新时间" hidden></time>
+          <button id="quotaRefresh" class="quiet" type="button" disabled>刷新</button>
+        </div>
+      </header>
+
+      <div class="provider-panel">
+        <div class="provider-head">
+          <span class="provider-name"><span class="provider-dot agy"></span><h3>Antigravity</h3><span id="agyPlan" class="pill mono" hidden></span></span>
+          <div id="agyUsage" class="usage-inline"></div>
+        </div>
+        <div id="agyQuota"></div>
+      </div>
+
+      <div class="provider-panel">
+        <div class="provider-head">
+          <span class="provider-name"><span class="provider-dot codex"></span><h3>Codex</h3><span id="codexPlan" class="pill mono" hidden></span></span>
+          <div id="codexUsage" class="usage-inline"></div>
+        </div>
+        <div id="codexQuota"></div>
+      </div>
+
+      <p id="quotaFeedback" class="feedback" role="status"></p>
+    </section>
+  </div>
+
+  <p id="defaultsNotice" class="card muted" hidden>编辑全局默认配置和查看额度。在对话中输入 /ad-bar 绑定当前对话。</p>
+  <section id="chat" class="card chat" aria-labelledby="chat-title">
+    <div class="chat-head">
+      <h2 id="chat-title">协作流</h2>
+      <button id="topToggle" class="quiet" type="button" aria-controls="participation upperPanels" aria-expanded="true">收起顶栏</button>
+    </div>
+    <div id="activity" tabindex="0" role="region" aria-labelledby="chat-title">
+      <p class="empty muted">暂无协作记录</p>
+    </div>
+    <div id="run-status" class="muted" role="status" hidden>
+      <span id="livePhase"></span>
+      <span id="liveFiles" class="pill mono"></span>
+      <span id="liveThread" class="pill mono" hidden></span>
+    </div>
+  </section>
+</main>
+</div>
+
+<script>
+  'use strict';
+  const el = id => document.getElementById(id);
+  const project = el('project');
+  const model = el('model');
+  const effort = el('effort');
+  const apply = el('apply');
+  const quotaRefresh = el('quotaRefresh');
+  const balanceSlider = el('balanceSlider');
+  const clashWrap = el('clashWrap');
+  const activity = el('activity');
+  const shell = document.querySelector('.shell');
+  const svgNamespace = document.querySelector('.logo-mark svg').namespaceURI;
+  const make = (tag, className, value) => {
+    const node = document.createElement(tag);
+    node.className = className;
+    if (value != null) node.textContent = value;
+    return node;
+  };
+  const timeFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const chatTimeFormat = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  const numberFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
+  const states = {
+    starting: '正在启动', running: '进行中', waiting: '等待确认', completed: '已完成',
+    failed: '失败', interrupted: '已中止', unverified: '待核实', armed: '等待巡检', paused: '已暂停', cancelled: '已取消',
+  };
+  const phases = {
+    thinking: '思考中', command: '执行命令', editing: '编辑文件', waiting: '等待确认',
+    completed: '已完成', failed: '失败', interrupted: '已中止',
+  };
+  const routes = { proxy: '本地代理', custom: '自定义端点', official: '官方直连', idle: '未连接' };
+  const kinds = { execute: '执行', inspect: '调研', plan: '规划', review: '审计', legacy: '续接', steer: '补充', system: '系统' };
+
+  const pending = new Map();
+  let sequence = 0;
+  let token;
+  let revision;
+  let settingsVersion = 0;
+  let latestView = 0;
+  let dirty = false;
+  let draggingBalance = false;
+  let balancePending = false;
+  let queuedBalance;
+  let saving = false;
+  let viewing = false;
+  let manualRefresh = false;
+  let enabled = false;
+  let hasConversation = false;
+  let canMessage = false;
+  let defaultsMode = false;
+  let panelData;
+  let actionPending = false;
+  let activeTask = false;
+  let interrupting = false;
+  let loading = false;
+  let refreshTimer;
+  let models = [];
+  let projects = [];
+  let timelineSnapshot;
+  let bubbles = new Map();
+
+  function balanceMeta(raw) {
+    const parsed = raw == null || raw === '' ? 50 : Number(raw);
+    const agy = Math.min(100, Math.max(5, Math.round((Number.isFinite(parsed) ? parsed : 50) / 5) * 5));
+    const cdx = 100 - agy;
+    if (agy >= 100) return { agy, cdx, summary: 'Antigravity 原生全权接管 · Codex 完全静默' };
+    if (agy <= 10) return { agy, cdx, summary: 'Antigravity 仅最低限度对话 · Codex 承接全部任务' };
+    if (agy <= 25) return { agy, cdx, summary: 'Codex 全面承接调研与执行' };
+    if (agy <= 44) return { agy, cdx, summary: 'Codex 承接多数中间工作' };
+    if (agy <= 55) return { agy, cdx, summary: 'Antigravity 规划 · Codex 执行' };
+    if (agy <= 74) return { agy, cdx, summary: 'Antigravity 分担调研与中间工作' };
+    return { agy, cdx, summary: 'Antigravity 接管中间地带 · Codex 聚焦核心执行与审计' };
+  }
+
+  function renderBalance(value) {
+    const meta = balanceMeta(value);
+    balanceSlider.value = String(meta.agy);
+    clashWrap.style.setProperty('--split', meta.agy + '%');
+    el('agyShare').textContent = meta.agy + '%';
+    el('codexShare').textContent = meta.cdx + '%';
+    el('balanceSummary').textContent = meta.summary;
+  }
+
+  function send(packet) {
+    window.parent.postMessage({ jsonrpc: '2.0', ...packet }, '*');
+  }
+
+  function request(method, params) {
+    const id = ++sequence;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(Error('Antigravity 未返回结果。'));
+      }, 15_000);
+      pending.set(id, { resolve, reject, timer });
+      send({ id, method, params });
+    });
+  }
+
+  function theme(context) {
+    if (['light', 'dark'].includes(context?.theme)) {
+      document.documentElement.dataset.theme = context.theme;
+      document.documentElement.style.colorScheme = context.theme;
+    }
+  }
+
+  function options(control, data, selected) {
+    control.replaceChildren(...data.map(entry => new Option(entry.label, entry.id)));
+    if (selected != null) control.value = selected;
+    if (control.selectedIndex < 0) control.selectedIndex = 0;
+  }
+
+  function efforts(selected) {
+    const entry = models.find(item => item.id === model.value);
+    const available = entry?.efforts ?? [];
+    options(effort, [{ id: '', label: defaultsMode ? '默认推理强度' : '跟随默认' },
+      ...available.map(id => ({ id, label: id })),
+      ...(selected && !available.includes(selected) ? [{ id: selected, label: selected }] : [])], selected);
+  }
+
+  function showRoots() {
+    const chosen = projects.find(entry => 'project:' + entry.id === project.value);
+    const roots = chosen?.roots ?? (project.value.startsWith('workspace:') ? [project.value.slice(10)] : []);
+    el('projectRoots').hidden = roots.length === 0;
+    el('projectRoots').firstElementChild.replaceChildren(...roots.map(root => make('li', '', root)));
+  }
+
+  function badge(id, text) {
+    const node = el(id);
+    node.textContent = text ?? '';
+    node.hidden = !text;
+  }
+
+  function controls() {
+    const hasToken = Boolean(token);
+    const busy = !hasToken || saving || actionPending || balancePending;
+    const locked = (!enabled && !defaultsMode) || busy;
+    project.disabled = locked || project.options.length < 2;
+    model.disabled = locked || model.options.length < 2;
+    effort.disabled = locked || effort.options.length < 2;
+    apply.disabled = locked || (!defaultsMode && !project.value);
+    apply.textContent = defaultsMode ? '保存默认配置' : '应用配置';
+    balanceSlider.disabled = !hasToken || saving || actionPending;
+    quotaRefresh.disabled = busy || manualRefresh;
+    quotaRefresh.textContent = manualRefresh ? '刷新中…' : '刷新';
+    el('defaultsToggle').hidden = !hasConversation;
+    el('defaultsToggle').textContent = defaultsMode ? '返回对话' : '默认配置';
+    el('defaultsToggle').disabled = busy;
+    el('bindConversation').hidden = hasConversation || !canMessage || !hasToken;
+    el('bindConversation').disabled = busy;
+    el('defaultsNotice').hidden = hasConversation || !hasToken;
+    el('defaultsNotice').textContent = canMessage
+      ? '当前正在编辑全局默认配置。绑定当前对话后，可使用委派和协作流。'
+      : '编辑全局默认配置和查看额度。在对话中输入 /ad-bar 绑定当前对话。';
+    el('enable').hidden = defaultsMode || !hasConversation || enabled;
+    el('enable').disabled = busy;
+    el('interrupt').hidden = defaultsMode || !activeTask;
+    el('interrupt').disabled = busy || interrupting;
+    el('newThread').hidden = defaultsMode || !enabled;
+    el('newThread').disabled = locked;
+    el('disable').hidden = defaultsMode || !enabled;
+    el('disable').disabled = locked;
+  }
+
+  function scopeValue(config) {
+    if (config.projectId) return 'project:' + config.projectId;
+    return config.workspace ? 'workspace:' + config.workspace : '';
+  }
+
+  function renderSettings(data) {
+    const config = (defaultsMode ? data.defaults : data.config) ?? {};
+    if (!dirty && !saving) {
+      models = data.models ?? [];
+      projects = data.projects ?? [];
+      const choices = [
+        ...projects.map(entry => ({ id: 'project:' + entry.id, label: entry.name })),
+        ...(data.workspaces ?? []).map(root => ({ id: 'workspace:' + root, label: root })),
+      ];
+      const chosen = scopeValue(config);
+      if (chosen && !choices.some(entry => entry.id === chosen)) {
+        choices.push({ id: chosen, label: config.projectName || config.workspace || config.projectId });
+      }
+      options(project, [{ id: '', label: defaultsMode ? '随对话选择项目或目录' : '选择 Codex 项目或目录' }, ...choices], chosen);
+      const unavailable = config.model && !models.some(entry => entry.id === config.model);
+      options(model, [{ id: '', label: '默认模型' }, ...models,
+        ...(unavailable ? [{ id: config.model, label: config.model }] : [])], config.model);
+      efforts(config.effort);
+      showRoots();
+      if (unavailable && models.length) {
+        el('feedback').textContent = '已保存的模型不可用，请重新选择';
+      }
+    }
+    if (!draggingBalance && !balancePending) renderBalance(config.balance ?? data.balance ?? 50);
+    badge('catalog', data.catalogLoading ? '载入中…' : data.modelError ? '目录异常' : '');
+    el('catalog').title = data.modelError || '';
+  }
+
+  function renderStatus(data) {
+    enabled = data.enabled === true;
+    badge('state', defaultsMode ? '默认配置' : enabled ? '已启用' : '未启用');
+    el('state').classList.toggle('enabled', enabled && !defaultsMode);
+    badge('route', routes[data.route] ?? routes.idle);
+    el('route').dataset.route = data.route ?? 'idle';
+    const task = data.task;
+    const schedule = data.schedule?.status;
+    badge('schedule', !defaultsMode && schedule ? '巡检 · ' + (states[schedule] ?? schedule) : '');
+    activeTask = ['starting', 'running', 'waiting'].includes(task?.status);
+    interrupting = task?.interrupting === true;
+    el('run-status').hidden = !task;
+    if (task) {
+      el('livePhase').textContent = interrupting ? '正在中止…' : task.status === 'unverified' ? states.unverified :
+        phases[task.phase] ?? states[task.status] ?? task.status;
+      el('liveFiles').textContent = (task.changedFilesCount ?? 0) + ' 个文件';
+      badge('liveThread', task.threadId);
+      el('liveThread').title = task.threadId ?? '';
+    }
+  }
+
+  function countdown(time, now) {
+    const minutes = Math.ceil((Date.parse(time) - now) / 60_000);
+    if (minutes <= 0) return '即将重置';
+    const days = Math.floor(minutes / 1440);
+    const hours = Math.floor(minutes % 1440 / 60);
+    if (days) return days + '天' + hours + '时';
+    return (hours ? hours + '时' : '') + minutes % 60 + '分';
+  }
+
+  function updateCountdowns() {
+    const now = Date.now();
+    for (const node of document.querySelectorAll('time[data-reset]')) {
+      node.textContent = countdown(node.dateTime, now);
+    }
+  }
+
+  function resetTime(value) {
+    if (!value || !Number.isFinite(Date.parse(value))) return null;
+    const node = make('time', '', countdown(value, Date.now()));
+    node.dateTime = value;
+    node.dataset.reset = '';
+    node.title = '重置时间 ' + new Date(value).toLocaleString('zh-CN');
+    return node;
+  }
+
+  function quotaRing(value, label, reset, detail) {
+    const cell = make('div', 'quota-cell');
+    const ring = make('div', value < 20 ? 'ring low' : 'ring');
+    const svg = document.createElementNS(svgNamespace, 'svg');
+    svg.setAttribute('viewBox', '0 0 42 42');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const className of ['track', ...(value > 0 ? ['value'] : [])]) {
+      const circle = document.createElementNS(svg.namespaceURI, 'circle');
+      for (const [name, attr] of Object.entries({ cx: 21, cy: 21, r: 18.5, class: className })) circle.setAttribute(name, attr);
+      if (className === 'value') {
+        circle.setAttribute('pathLength', '100');
+        circle.setAttribute('stroke-dasharray', value + ' 100');
+      }
+      svg.append(circle);
+    }
+    ring.title = '剩余 ' + numberFormat.format(value) + '%';
+    ring.append(svg, make('span', 'ring-percent', Math.round(value) + '%'));
+    const meta = make('div', 'quota-meta-col');
+    const name = make('div', 'quota-label', label);
+    if (detail) name.title = detail;
+    meta.append(name);
+    const time = resetTime(reset);
+    if (time) meta.append(time);
+    cell.append(ring, meta);
+    return cell;
+  }
+
+  function quotaGroup(list, quota, items) {
+    list.replaceChildren();
+    if (!quota?.available) {
+      const message = quota?.loading ? '读取额度中…' : quota?.error || '额度暂不可用';
+      list.append(make('p', 'note muted', message));
+      return;
+    }
+    if (items.length) {
+      const rings = make('div', 'rings');
+      for (const { label, remainingPercent, resetsAt, detail } of items) rings.append(quotaRing(remainingPercent, label, resetsAt, detail));
+      list.append(rings);
+    }
+  }
+
+  function renderQuota(quota) {
+    const { antigravity, codex } = quota ?? {};
+    badge('agyPlan', antigravity?.planName);
+    badge('codexPlan', codex?.planType);
+    const agyItems = (antigravity?.items ?? []).map(item => ({
+      ...item,
+      label: item.label
+        .replace(/^Gemini Models/i, 'Gemini')
+        .replace(/^Claude and GPT models/i, 'Claude·GPT')
+        .replace(/ · weekly$/i, ' 周')
+        .replace(/ · 5h$/i, ' 5h'),
+    })).sort((a, b) => {
+      const rank = label => (/^Gemini\b/i.test(label) ? 0 : 10) + (/周|weekly/i.test(label) ? 0 : 1);
+      return rank(a.label) - rank(b.label);
+    });
+    quotaGroup(el('agyQuota'), antigravity, agyItems);
+
+    const windows = [];
+    if (codex) {
+      for (const bucket of [codex, ...(codex.buckets ?? []).filter(item => item.id !== 'codex')]) {
+        for (const [window, fallback] of [[bucket.primary, '主窗口'], [bucket.secondary, '次窗口']]) {
+          if (!window) continue;
+          const span = ({ 300: '5 小时', 10080: '每周' })[window.windowMins] ??
+            (window.windowMins ? window.windowMins + ' 分钟' : fallback);
+          windows.push({ ...window, label: bucket === codex ? span : (bucket.label || bucket.id) + ' · ' + span });
+        }
+      }
+    }
+    const codexList = el('codexQuota');
+    quotaGroup(codexList, codex, windows);
+    if (codex?.credits && (codex.credits.unlimited || (codex.credits.balance && codex.credits.balance !== '0'))) {
+      const balance = codex.credits.unlimited ? '不限量' : codex.credits.balance;
+      codexList.append(make('p', 'credits muted mono', '积分 ' + balance));
+    }
+    const updated = Math.max(antigravity?.updatedAt ?? 0, codex?.updatedAt ?? 0);
+    const time = el('quotaTime');
+    time.hidden = !updated;
+    if (updated) {
+      time.dateTime = new Date(updated).toISOString();
+      time.textContent = timeFormat.format(updated);
+      time.title = '上次刷新 ' + new Date(updated).toLocaleString('zh-CN');
+    }
+  }
+
+  function renderUsageGroup(id, fields, title) {
+    const container = el(id);
+    container.replaceChildren();
+    if (title) container.title = title;
+    for (const [name, value, suffix] of fields) {
+      const chip = make('span', 'metric-chip', name + ' ');
+      chip.append(make('span', 'number', Number.isFinite(value) ? numberFormat.format(value) + suffix : '—'));
+      container.append(chip);
+    }
+  }
+
+  function renderUsage(data) {
+    const agy = data.antigravityUsage;
+    const codex = data.codexUsage;
+    renderUsageGroup('agyUsage', [
+      ['Tokens', agy?.total?.totalTokens, ''],
+      ['缓存', agy?.total?.cacheHitRate, '%'],
+    ], agy?.model);
+    renderUsageGroup('codexUsage', [
+      ['上下文', codex?.contextPercent, '%'],
+      ['Tokens', codex?.threadTotal?.totalTokens, ''],
+      ['缓存', codex?.cacheHitRate, '%'],
+    ]);
+  }
+
+  function scheduleRefresh() {
+    if (!loading || !token || document.hidden) {
+      clearTimeout(refreshTimer);
+      refreshTimer = undefined;
+    } else if (refreshTimer === undefined) {
+      refreshTimer = setTimeout(() => {
+        refreshTimer = undefined;
+        if (!document.hidden) refresh();
+      }, 1200);
+    }
+  }
+
+  function bubble(entry) {
+    const agy = entry.source === 'Antigravity';
+    const article = make('article', 'bubble' + (agy ? ' agy' : ''));
+    const meta = make('header', 'bubble-meta');
+    const sender = make('span', 'pill mono sender', agy ? 'AGY' : entry.source === 'Codex' ? 'CDX' : entry.source);
+    sender.title = entry.source;
+    meta.append(sender);
+    const labels = [kinds[entry.kind], entry.model, entry.effort, states[entry.status] ?? entry.status];
+    for (const label of labels.filter(Boolean)) meta.append(make('span', 'pill mono', label));
+    if (Number.isFinite(entry.time)) {
+      const time = make('time', '', chatTimeFormat.format(entry.time));
+      time.dateTime = new Date(entry.time).toISOString();
+      meta.append(time);
+    }
+    const text = entry.text;
+    const lines = text.split('\n', 9);
+    const body = make('p', 'bubble-body', text);
+    article.append(meta, body);
+    if (text.length > 420 || lines.length > 8) {
+      const preview = lines.slice(0, 8).join('\n').slice(0, 420).trimEnd();
+      const toggle = make('button', 'toggle', '展开全文');
+      toggle.type = 'button';
+      let expanded = false;
+      const display = () => {
+        body.textContent = expanded ? text : preview + '…';
+        toggle.textContent = expanded ? '收起' : '展开全文';
+        toggle.setAttribute('aria-expanded', String(expanded));
+      };
+      toggle.addEventListener('click', () => { expanded = !expanded; display(); });
+      display();
+      article.append(toggle);
+    }
+    return article;
+  }
+
+  function renderTimeline(entries) {
+    const snapshot = JSON.stringify(entries);
+    if (snapshot === timelineSnapshot) return;
+    timelineSnapshot = snapshot;
+    if (!entries.length) {
+      activity.replaceChildren(make('p', 'empty muted', '暂无协作记录'));
+      bubbles.clear();
+      return;
+    }
+    const scrollTop = activity.scrollTop;
+    const atBottom = activity.scrollHeight - scrollTop - activity.clientHeight <= 24;
+    const anchor = [...bubbles.values()].find(node => node.offsetTop + node.offsetHeight > scrollTop);
+    const anchorOffset = anchor ? anchor.offsetTop - scrollTop : 0;
+    const next = new Map();
+    const counts = new Map();
+    const stream = activity.querySelector('.messages') ?? make('div', 'messages');
+    if (!stream.isConnected) activity.replaceChildren(stream);
+    for (const entry of entries) {
+      const signature = JSON.stringify([entry.source, entry.time, entry.threadId, entry.kind, entry.text]);
+      const count = counts.get(signature) ?? 0;
+      counts.set(signature, count + 1);
+      const key = signature + ':' + count;
+      const node = bubbles.get(key) ?? bubble(entry);
+      const tokens = entry.usage?.threadTotal?.totalTokens ?? entry.usage?.lastRequest?.totalTokens;
+      const meta = node.firstElementChild;
+      const originalUsage = meta.querySelector('[data-usage]');
+      if (Number.isFinite(tokens)) {
+        const usage = originalUsage ?? make('span', 'pill mono');
+        usage.dataset.usage = '';
+        usage.textContent = numberFormat.format(tokens) + ' tok';
+        if (!originalUsage) meta.insertBefore(usage, meta.querySelector('time'));
+      }
+      next.set(key, node);
+    }
+    for (const [key, node] of bubbles) if (!next.has(key)) node.remove();
+    let position = stream.firstElementChild;
+    for (const node of next.values()) {
+      if (node !== position) stream.insertBefore(node, position);
+      position = node.nextElementSibling;
+    }
+    bubbles = next;
+    activity.scrollTop = atBottom ? activity.scrollHeight : anchor?.isConnected ? anchor.offsetTop - anchorOffset : scrollTop;
+  }
+
+  function render(data) {
+    panelData = data;
+    hasConversation = data.hasConversation === true;
+    if (!hasConversation) defaultsMode = true;
+    shell.toggleAttribute('data-defaults', defaultsMode);
+    el('chat').hidden = defaultsMode;
+    renderStatus(data);
+    renderSettings(data);
+    renderQuota(data.quota);
+    renderUsage(defaultsMode ? {} : data);
+    if (!defaultsMode) renderTimeline(data.timeline ?? []);
+    loading = data.catalogLoading || data.quota?.antigravity?.loading || data.quota?.codex?.loading || interrupting;
+    scheduleRefresh();
+    controls();
+  }
+
+  async function panelCall(args, panelToken) {
+    const result = await request('tools/call', {
+      name: 'panel_state', arguments: { panelToken, ...args },
+    });
+    if (result.isError) throw Error(result.content?.[0]?.text || '更新失败');
+    return result.structuredContent ?? JSON.parse(result.content[0].text);
+  }
+
+  async function refresh(force = false) {
+    if (!token || (viewing && !force) || manualRefresh || saving || actionPending || balancePending) return;
+    const panelToken = token;
+    const version = settingsVersion;
+    const view = ++latestView;
+    if (force) manualRefresh = true;
+    else viewing = true;
+    controls();
+    try {
+      const data = await panelCall({ action: 'view', revision, ...(force ? { refreshQuota: true } : {}) }, panelToken);
+      if (token !== panelToken || view !== latestView || version !== settingsVersion) return;
+      el('quotaFeedback').textContent = '';
+      if (!data.unchanged) {
+        revision = data.revision;
+        render(data);
+      }
+    } catch (error) {
+      if (token === panelToken && view === latestView) el('quotaFeedback').textContent = error.message;
+    } finally {
+      if (force) manualRefresh = false;
+      else viewing = false;
+      controls();
+      scheduleRefresh();
+    }
+  }
+
+  async function save() {
+    if (!token || (!defaultsMode && (!enabled || !project.value)) || saving || actionPending || balancePending) return;
+    const panelToken = token;
+    const scope = project.value.startsWith('project:') ? { projectId: project.value.slice(8) } : { workspace: project.value.slice(10) };
+    const args = { action: 'save', ...scope, model: model.value, effort: effort.value, balance: Number(balanceSlider.value) };
+    if (defaultsMode) {
+      const defaults = panelData.defaults ?? {};
+      Object.assign(args, { action: 'save_defaults' });
+      delete args.balance;
+      if (project.value === scopeValue(defaults)) {
+        delete args.projectId;
+        delete args.workspace;
+      }
+      if (model.value === (defaults.model ?? '')) delete args.model;
+      if (effort.value === (defaults.effort ?? '')) delete args.effort;
+    }
+    saving = true;
+    settingsVersion++;
+    controls();
+    try {
+      const data = await panelCall(args, panelToken);
+      if (token !== panelToken) return;
+      revision = data.revision;
+      dirty = false;
+      saving = false;
+      render(data);
+      el('feedback').textContent = defaultsMode ? '默认配置已保存' : '配置已应用';
+    } catch (error) {
+      if (token === panelToken) el('feedback').textContent = error.message;
+    } finally {
+      saving = false;
+      settingsVersion++;
+      controls();
+      scheduleRefresh();
+    }
+  }
+
+  async function commitBalance(value) {
+    draggingBalance = false;
+    if (!token || saving || actionPending) return;
+    queuedBalance = { panelToken: token, scope: defaultsMode ? 'defaults' : 'session', balance: balanceMeta(value).agy };
+    if (balancePending) return;
+    settingsVersion++;
+    balancePending = true;
+    controls();
+    try {
+      while (queuedBalance) {
+        const { panelToken, scope, balance } = queuedBalance;
+        queuedBalance = undefined;
+        if (token !== panelToken) continue;
+        try {
+          const data = await panelCall({ action: 'set_balance', scope, balance }, panelToken);
+          if (token !== panelToken) continue;
+          revision = data.revision;
+          el('actionFeedback').textContent = '';
+          render(data);
+        } catch (error) {
+          if (token === panelToken) el('actionFeedback').textContent = error.message;
+        }
+      }
+    } finally {
+      balancePending = false;
+      settingsVersion++;
+      if (token && panelData) renderSettings(panelData);
+      controls();
+      scheduleRefresh();
+    }
+  }
+
+  async function bindConversation() {
+    if (!token || hasConversation || !canMessage || actionPending || saving || balancePending) return;
+    const panelToken = token;
+    actionPending = true;
+    controls();
+    try {
+      const result = await request('ui/message', { role: 'user', content: [{ type: 'text', text: '/ad-bar' }] });
+      if (result?.isError) throw Error('请在当前对话中发送 /ad-bar。');
+    } catch (error) {
+      if (token === panelToken) el('actionFeedback').textContent = error.message;
+    } finally {
+      actionPending = false;
+      controls();
+    }
+  }
+
+  async function quickAction(action) {
+    if (!token || actionPending || saving || balancePending) return;
+    const panelToken = token;
+    actionPending = true;
+    latestView++;
+    controls();
+    try {
+      const data = await panelCall({ action }, panelToken);
+      if (token !== panelToken) return;
+      revision = data.revision;
+      render(data);
+      el('actionFeedback').textContent = {
+        enable: '已启用委派',
+        interrupt: data.status === 'idle' ? '暂无运行任务' : '已请求中止',
+        new_thread: '下次使用新线程',
+        disable: data.status === 'stop_unverified' ? '委派已关闭，等待确认 Codex 回合已停止' : '已切回 Antigravity',
+      }[action] ?? '';
+      if (action === 'disable' && data.nativeTaskToCancel) {
+        void request('ui/message', { role: 'user', content: [{ type: 'text', text: '/ad-exit 请取消剩余巡检计时器。' }] })
+          .then(result => { if (result?.isError) throw Error(); })
+          .catch(() => {
+            if (token === panelToken) el('actionFeedback').textContent = '委派已关闭，请执行 /ad-exit 核对回合和计时器';
+          });
+      }
+    } catch (error) {
+      if (token === panelToken) el('actionFeedback').textContent = error.message;
+    } finally {
+      actionPending = false;
+      controls();
+      scheduleRefresh();
+    }
+  }
+
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent || event.data?.jsonrpc !== '2.0') return;
+    const packet = event.data;
+    if (pending.has(packet.id) && !packet.method) {
+      const waiter = pending.get(packet.id);
+      pending.delete(packet.id);
+      clearTimeout(waiter.timer);
+      if (packet.error) waiter.reject(Error(packet.error.message));
+      else waiter.resolve(packet.result);
+      return;
+    }
+    if (packet.method === 'ui/notifications/tool-result') {
+      const data = packet.params;
+      token = data?._meta?.panelToken;
+      revision = data?.structuredContent?.revision;
+      dirty = false;
+      defaultsMode = false;
+      draggingBalance = false;
+      queuedBalance = undefined;
+      if (data?.structuredContent) render(data.structuredContent);
+      if (token) refresh();
+      else el('feedback').textContent = '请通过侧栏 + 菜单或 /ad-bar 打开面板';
+      controls();
+    }
+    if (packet.method === 'ui/notifications/host-context-changed') theme(packet.params);
+    if (packet.method === 'ui/resource-teardown' && packet.id !== undefined) {
+      token = undefined;
+      queuedBalance = undefined;
+      scheduleRefresh();
+      send({ id: packet.id, result: {} });
+    }
+  });
+
+  balanceSlider.addEventListener('input', () => {
+    draggingBalance = true;
+    renderBalance(balanceSlider.value);
+  });
+  balanceSlider.addEventListener('change', () => commitBalance(balanceSlider.value));
+  el('config').addEventListener('change', event => {
+    dirty = true;
+    if (event.target === project) showRoots();
+    if (event.target === model) efforts('');
+    el('feedback').textContent = '';
+    controls();
+  });
+  el('config').addEventListener('submit', event => { event.preventDefault(); save(); });
+  el('defaultsToggle').addEventListener('click', () => {
+    defaultsMode = !defaultsMode;
+    dirty = false;
+    draggingBalance = false;
+    el('feedback').textContent = '';
+    el('actionFeedback').textContent = '';
+    render(panelData);
+  });
+  el('topToggle').addEventListener('click', event => {
+    const collapsed = shell.toggleAttribute('data-collapsed');
+    event.currentTarget.textContent = collapsed ? '展开顶栏' : '收起顶栏';
+    event.currentTarget.setAttribute('aria-expanded', String(!collapsed));
+  });
+  quotaRefresh.addEventListener('click', () => refresh(true));
+  el('bindConversation').addEventListener('click', bindConversation);
+  el('enable').addEventListener('click', () => quickAction('enable'));
+  el('interrupt').addEventListener('click', () => quickAction('interrupt'));
+  el('newThread').addEventListener('click', () => quickAction('new_thread'));
+  el('disable').addEventListener('click', () => quickAction('disable'));
+
+  request('ui/initialize', {
+    appInfo: { name: 'AgyDex', version: '2.5.0' }, appCapabilities: {}, protocolVersion: '2026-01-26',
+  }).then(result => {
+    canMessage = Boolean(result.hostCapabilities?.message);
+    theme(result.hostContext);
+    controls();
+    send({ method: 'ui/notifications/initialized' });
+  }).catch(error => { el('feedback').textContent = error.message; });
+
+  setInterval(() => {
+    if (document.hidden) return;
+    updateCountdowns();
+    refresh();
+  }, 5000);
+</script>
+</body>
+</html>

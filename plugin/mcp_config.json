@@ -1,0 +1,1 @@
+{"mcpServers":{"bridge":{"command":"node","args":["${PLUGIN_ROOT}/bridge/server.mjs"],"timeoutSeconds":240}}}

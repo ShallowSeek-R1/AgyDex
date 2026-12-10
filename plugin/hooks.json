@@ -1,0 +1,24 @@
+{
+  "agydex-session": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/session.mjs",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "call_mcp_tool|mcp_agydex_bridge_.*|schedule",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/session.mjs",
+            "timeout": 8
+          }
+        ]
+      }
+    ]
+  }
+}

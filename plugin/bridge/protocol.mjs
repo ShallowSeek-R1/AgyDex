@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { accessSync, constants, existsSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:fs';
 import { createConnection, isIPv4 } from 'node:net';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -152,16 +152,103 @@ function probeTcp({ host, port }) {
   });
 }
 
+function defaultCodexHome() {
+  return process.env.CODEX_HOME ? path.resolve(process.env.CODEX_HOME) : path.join(homedir(), '.codex');
+}
+
+function fileStamp(filePath) {
+  if (!filePath) return null;
+  try {
+    const info = statSync(filePath);
+    return `${info.mtimeMs}:${info.size}`;
+  } catch {
+    return null;
+  }
+}
+
+function defaultBinaryTargets(binary) {
+  const targets = [binary];
+  if (!binary) return targets;
+  let real = binary;
+  try {
+    real = realpathSync(binary);
+    if (real !== binary) targets.push(real);
+  } catch { /* binary may be resolved via PATH or mocked */ }
+  if (process.platform !== 'win32') {
+    const platformPackage = process.platform === 'darwin'
+      ? 'codex-darwin-' + process.arch
+      : process.platform === 'linux' ? 'codex-linux-' + process.arch : null;
+    const triple = process.platform === 'darwin'
+      ? (process.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-apple-darwin'
+      : process.platform === 'linux'
+        ? (process.arch === 'arm64' ? 'aarch64' : 'x86_64') + '-unknown-linux-musl' : null;
+    if (platformPackage && triple) {
+      const packageRoot = path.dirname(path.dirname(real));
+      for (const candidate of [
+        path.join(packageRoot, 'node_modules', '@openai', platformPackage, 'vendor', triple, 'bin', 'codex'),
+        path.join(path.dirname(packageRoot), platformPackage, 'vendor', triple, 'bin', 'codex'),
+        path.join(packageRoot, 'vendor', triple, 'bin', 'codex'),
+      ]) {
+        if (existsSync(candidate)) {
+          targets.push(candidate);
+          break;
+        }
+      }
+    }
+  }
+  return [...new Set(targets)];
+}
+
 export class Codex extends EventEmitter {
-  constructor({ probe = probeTcp, spawnProcess = spawn } = {}) {
+  constructor({ probe = probeTcp, spawnProcess = spawn, codexHome, resolveBinary, binaryTargets, statFile = fileStamp } = {}) {
     super();
-    this.binary = launcher();
+    this.resolveBinary = resolveBinary ?? launcher;
+    this.binaryTargets = binaryTargets ?? defaultBinaryTargets;
+    this.binary = this.resolveBinary();
+    this.initialBinary = this.binary;
+    this.codexHome = codexHome;
+    this.statFile = statFile;
     this.probe = probe;
     this.spawnProcess = spawnProcess;
     this.route = 'idle';
     this.localEndpoints = [];
+    this.catalogPaths = [];
+    this.catalogFingerprint = null;
     this.provisional = new Set();
     this.closedGeneration = 0;
+  }
+
+  currentBinary() {
+    return this.binary !== this.initialBinary ? this.binary : this.resolveBinary();
+  }
+
+  baseCatalogPaths() {
+    const home = this.codexHome ?? defaultCodexHome();
+    return [path.join(home, 'config.toml'), path.join(home, 'models_cache.json')];
+  }
+
+  resolveCatalogPaths(config) {
+    const home = this.codexHome ?? defaultCodexHome();
+    const paths = this.baseCatalogPaths();
+    const custom = typeof config?.model_catalog_json === 'string' && config.model_catalog_json.trim()
+      ? config.model_catalog_json.trim() : null;
+    if (custom) paths.push(path.isAbsolute(custom) ? custom : path.resolve(home, custom));
+    return [...new Set(paths)];
+  }
+
+  snapshotCatalog(paths, binary, overrides) {
+    const targets = this.binaryTargets(binary);
+    const stampFor = file => overrides?.has(file) ? overrides.get(file) : this.statFile(file);
+    return JSON.stringify([
+      binary,
+      ...targets.map(file => [file, stampFor(file)]),
+      ...paths.map(file => [file, stampFor(file)]),
+    ]);
+  }
+
+  hasCatalogChanged() {
+    if (!this.rpc || this.catalogFingerprint === null) return false;
+    return this.snapshotCatalog(this.catalogPaths, this.currentBinary()) !== this.catalogFingerprint;
   }
 
   connect() {
@@ -195,12 +282,25 @@ export class Codex extends EventEmitter {
       'openai_base_url=' + JSON.stringify(url),
     ]);
     let localEndpoints;
+    let catalogPaths = [];
+    let catalogFingerprint = null;
     try {
+      const activeBinary = this.currentBinary();
+      if (this.binary === this.initialBinary) {
+        this.binary = activeBinary;
+        this.initialBinary = activeBinary;
+      }
+      const preStamps = new Map([
+        ...this.binaryTargets(this.binary),
+        ...this.baseCatalogPaths(),
+      ].map(file => [file, this.statFile(file)]));
       await launch([]);
       const [{ config }, { account }] = await Promise.all([
         connection.rpc.request('config/read', { includeLayers: false }, codexRpcTimeout),
         readAccount(),
       ]);
+      catalogPaths = this.resolveCatalogPaths(config);
+      catalogFingerprint = this.snapshotCatalog(catalogPaths, this.binary, preStamps);
       const provider = config?.model_provider;
       const customProvider = provider && provider !== 'openai';
       const customBase = customProvider ? config?.model_providers?.[provider]?.base_url : undefined;
@@ -252,6 +352,8 @@ export class Codex extends EventEmitter {
     this.endpointMode = endpointMode;
     this.route = route;
     this.localEndpoints = localEndpoints;
+    this.catalogPaths = catalogPaths;
+    this.catalogFingerprint = catalogFingerprint;
     this.rpc.once('closed', () => {
       this.connecting = undefined;
       this.rpc = undefined;
@@ -260,20 +362,35 @@ export class Codex extends EventEmitter {
       this.endpointMode = undefined;
       this.route = 'idle';
       this.localEndpoints = [];
+      this.catalogPaths = [];
+      this.catalogFingerprint = null;
       this.emit('disconnected');
     });
     return connection;
   }
 
-  async refreshRoute(canReconnect = () => true) {
-    if (!this.rpc || !this.localEndpoints.length || !canReconnect()) return;
+  async refreshRoute(canReconnect = () => true, { forceRestart = false } = {}) {
+    if (!this.rpc || !canReconnect()) return false;
     const rpc = this.rpc;
-    const reachable = (await Promise.all(this.localEndpoints.map(endpoint => this.probe(endpoint)))).every(Boolean);
-    if (this.rpc !== rpc || !canReconnect()) return;
-    if ((this.route === 'proxy' && !reachable) || (this.endpointMode === 'official_fallback' && reachable)) {
+    const nextBinary = this.currentBinary();
+    const catalogChanged = this.catalogFingerprint !== null &&
+      this.snapshotCatalog(this.catalogPaths, nextBinary) !== this.catalogFingerprint;
+    let routeChanged = false;
+    if (!forceRestart && !catalogChanged && this.localEndpoints.length) {
+      const reachable = (await Promise.all(this.localEndpoints.map(endpoint => this.probe(endpoint)))).every(Boolean);
+      routeChanged = (this.route === 'proxy' && !reachable) || (this.endpointMode === 'official_fallback' && reachable);
+    }
+    if (this.rpc !== rpc || !canReconnect()) return false;
+    if (forceRestart || catalogChanged || routeChanged) {
+      if (this.binary === this.initialBinary) {
+        this.binary = nextBinary;
+        this.initialBinary = nextBinary;
+      }
       this.close();
       await this.connect();
+      return true;
     }
+    return false;
   }
 
   async launch(overrides = []) {
@@ -292,7 +409,7 @@ export class Codex extends EventEmitter {
     });
     try {
       const info = await rpc.request('initialize', {
-        clientInfo: { name: 'agydex', title: 'AgyDex', version: '2.6.0' },
+        clientInfo: { name: 'agydex', title: 'AgyDex', version: '2.6.1' },
         capabilities: { experimentalApi: true },
       }, codexRpcTimeout);
       rpc.send({ method: 'initialized' });

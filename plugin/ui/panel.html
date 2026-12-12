@@ -403,7 +403,10 @@
     <section class="card settings" aria-labelledby="settings-title">
       <header class="card-head">
         <h2 id="settings-title">Codex配置</h2>
-        <span id="catalog" class="pill" hidden></span>
+        <div class="actions">
+          <span id="catalog" class="pill" hidden></span>
+          <button id="catalogRefresh" class="quiet" type="button" disabled>刷新</button>
+        </div>
       </header>
       <form id="config">
         <label class="field">
@@ -489,6 +492,7 @@
   const model = el('model');
   const effort = el('effort');
   const apply = el('apply');
+  const catalogRefreshButton = el('catalogRefresh');
   const quotaRefresh = el('quotaRefresh');
   const balanceSlider = el('balanceSlider');
   const gearStops = [...document.querySelectorAll('.gear-stops button')];
@@ -537,6 +541,7 @@
   let saving = false;
   let viewing = false;
   let manualRefresh = false;
+  let catalogRefresh = false;
   let enabled = false;
   let hasConversation = false;
   let canMessage = false;
@@ -552,9 +557,14 @@
   let timelineSnapshot;
   let bubbles = new Map();
 
-  function renderBalance(value) {
+  function balanceMeta(value) {
     const index = gears.indexOf(value);
     const selected = index < 0 ? 1 : index;
+    return { level: selected + 1, label: gearStops[selected].textContent.split(' ')[1] };
+  }
+
+  function renderBalance(value) {
+    const selected = balanceMeta(value).level - 1;
     balanceSlider.value = String(selected);
     balanceSlider.setAttribute('aria-valuetext', gearStops[selected].textContent);
     clashWrap.style.setProperty('--split', (selected * 25) + '%');
@@ -614,15 +624,17 @@
 
   function controls() {
     const hasToken = Boolean(token);
-    const busy = !hasToken || saving || actionPending || balancePending;
+    const busy = !hasToken || saving || actionPending || balancePending || catalogRefresh;
     const locked = (!enabled && !defaultsMode) || busy;
     project.disabled = locked || project.options.length < 2;
     model.disabled = locked || model.options.length < 2;
     effort.disabled = locked || effort.options.length < 2;
     apply.disabled = locked || (!defaultsMode && !project.value);
     apply.textContent = defaultsMode ? '保存默认配置' : '应用配置';
-    balanceSlider.disabled = !hasToken || saving || actionPending;
+    balanceSlider.disabled = !hasToken || saving || actionPending || catalogRefresh;
     for (const button of gearStops) button.disabled = balanceSlider.disabled;
+    catalogRefreshButton.disabled = busy || manualRefresh;
+    catalogRefreshButton.textContent = catalogRefresh ? '刷新中…' : '刷新';
     quotaRefresh.disabled = busy || manualRefresh;
     quotaRefresh.textContent = manualRefresh ? '刷新中…' : '刷新';
     el('defaultsToggle').hidden = !hasConversation;
@@ -637,7 +649,7 @@
     el('enable').hidden = defaultsMode || !hasConversation || enabled;
     el('enable').disabled = busy;
     el('interrupt').hidden = defaultsMode || !activeTask;
-    el('interrupt').disabled = busy || interrupting;
+    el('interrupt').disabled = !hasToken || saving || actionPending || balancePending || interrupting;
     el('newThread').hidden = defaultsMode || !enabled;
     el('newThread').disabled = locked;
     el('disable').hidden = defaultsMode || !enabled;
@@ -651,30 +663,46 @@
 
   function renderSettings(data) {
     const config = (defaultsMode ? data.defaults : data.config) ?? {};
-    if (!dirty && !saving) {
-      models = data.models ?? [];
-      projects = data.projects ?? [];
+    let savedUnavailable = false;
+    if (!saving) {
+      const keepDraft = dirty;
+      const draftScope = keepDraft ? project.value : null;
+      const draftModel = keepDraft ? model.value : null;
+      const draftEffort = keepDraft ? effort.value : null;
+      const nextModels = data.models ?? [];
+      const nextProjects = data.projects ?? [];
+      const keepPreviousCatalog = data.catalogLoading && !nextModels.length && models.length > 0;
+      if (!keepPreviousCatalog) {
+        models = nextModels;
+        projects = nextProjects;
+      }
       const choices = [
         ...projects.map(entry => ({ id: 'project:' + entry.id, label: entry.name })),
         ...(data.workspaces ?? []).map(root => ({ id: 'workspace:' + root, label: root })),
       ];
-      const chosen = scopeValue(config);
+      const chosen = keepDraft ? draftScope : scopeValue(config);
       if (chosen && !choices.some(entry => entry.id === chosen)) {
-        choices.push({ id: chosen, label: config.projectName || config.workspace || config.projectId });
+        const fallbackLabel = keepDraft
+          ? chosen.replace(/^(?:project|workspace):/, '')
+          : config.projectName || config.workspace || config.projectId;
+        choices.push({ id: chosen, label: fallbackLabel });
       }
       options(project, [{ id: '', label: defaultsMode ? '随对话选择项目或目录' : '选择 Codex 项目或目录' }, ...choices], chosen);
-      const unavailable = config.model && !models.some(entry => entry.id === config.model);
+      const selectedModel = keepDraft ? draftModel : config.model;
+      const unavailable = Boolean(selectedModel && !models.some(entry => entry.id === selectedModel));
       options(model, [{ id: '', label: '默认模型' }, ...models,
-        ...(unavailable ? [{ id: config.model, label: config.model }] : [])], config.model);
-      efforts(config.effort);
+        ...(unavailable ? [{ id: selectedModel, label: selectedModel }] : [])], selectedModel);
+      efforts(keepDraft ? draftEffort : config.effort);
       showRoots();
-      if (unavailable && models.length) {
+      savedUnavailable = Boolean(unavailable && models.length && !keepDraft);
+      if (savedUnavailable) {
         el('feedback').textContent = '已保存的模型不可用，请重新选择';
       }
     }
     if (!draggingBalance && !balancePending) renderBalance(config.balance ?? data.balance ?? 50);
     badge('catalog', data.catalogLoading ? '载入中…' : data.modelError ? '目录异常' : '');
     el('catalog').title = data.modelError || '';
+    return { savedUnavailable };
   }
 
   function renderStatus(data) {
@@ -686,15 +714,24 @@
     const task = data.task;
     const schedule = data.schedule?.status;
     badge('schedule', !defaultsMode && schedule ? '巡检 · ' + (states[schedule] ?? schedule) : '');
-    activeTask = ['starting', 'running', 'waiting'].includes(task?.status);
+    activeTask = task?.draining === true || ['starting', 'running', 'waiting'].includes(task?.status);
     interrupting = task?.interrupting === true;
     el('run-status').hidden = !task;
     if (task) {
-      el('livePhase').textContent = interrupting ? '正在中止…' : task.status === 'unverified' ? states.unverified :
-        phases[task.phase] ?? states[task.status] ?? task.status;
+      const phase = task.status === 'unverified' ? states.unverified : phases[task.phase] ?? states[task.status] ?? task.status;
+      el('livePhase').textContent = interrupting ? '正在中止…' : (task.draining ? '收尾中 · ' : '') + phase;
       el('liveFiles').textContent = (task.changedFilesCount ?? 0) + ' 个文件';
       badge('liveThread', task.threadId);
       el('liveThread').title = task.threadId ?? '';
+    }
+    const feedback = el('actionFeedback');
+    if (feedback.textContent.startsWith('已切至 ')) {
+      if (!task?.draining) {
+        feedback.textContent = '';
+      } else {
+        const activeGear = balanceMeta(data.balance);
+        feedback.textContent = '已切至 ' + activeGear.level + ' ' + activeGear.label + '；新限制已生效，当前回合收尾中，点「中止」可立即停止';
+      }
     }
   }
 
@@ -929,13 +966,14 @@
     shell.toggleAttribute('data-defaults', defaultsMode);
     el('chat').hidden = defaultsMode;
     renderStatus(data);
-    renderSettings(data);
+    const settingsState = renderSettings(data);
     renderQuota(data.quota);
     renderUsage(defaultsMode ? {} : data);
     if (!defaultsMode) renderTimeline(data.timeline ?? []);
     loading = data.catalogLoading || data.quota?.antigravity?.loading || data.quota?.codex?.loading || interrupting;
     scheduleRefresh();
     controls();
+    return settingsState;
   }
 
   async function panelCall(args, panelToken) {
@@ -947,7 +985,7 @@
   }
 
   async function refresh(force = false) {
-    if (!token || (viewing && !force) || manualRefresh || saving || actionPending || balancePending) return;
+    if (!token || (viewing && !force) || manualRefresh || catalogRefresh || saving || actionPending || balancePending) return;
     const panelToken = token;
     const version = settingsVersion;
     const view = ++latestView;
@@ -955,7 +993,7 @@
     else viewing = true;
     controls();
     try {
-      const data = await panelCall({ action: 'view', revision, ...(force ? { refreshQuota: true } : {}) }, panelToken);
+      const data = await panelCall({ action: 'view', ...(force ? { refreshQuota: true } : { revision }) }, panelToken);
       if (token !== panelToken || view !== latestView || version !== settingsVersion) return;
       el('quotaFeedback').textContent = '';
       if (!data.unchanged) {
@@ -972,8 +1010,34 @@
     }
   }
 
+  async function refreshCatalog() {
+    if (!token || manualRefresh || catalogRefresh || saving || actionPending || balancePending) return;
+    const panelToken = token;
+    const version = settingsVersion;
+    const view = ++latestView;
+    catalogRefresh = true;
+    el('feedback').textContent = '';
+    controls();
+    try {
+      const data = await panelCall({ action: 'view', refreshCatalog: true }, panelToken);
+      if (token !== panelToken || view !== latestView || version !== settingsVersion) return;
+      revision = data.revision;
+      const { savedUnavailable } = render(data);
+      if (data.modelError) el('feedback').textContent = data.modelError;
+      else if (savedUnavailable) el('feedback').textContent = '已保存的模型不可用，请重新选择';
+      else if (data.catalogLoading) el('feedback').textContent = '正在重载配置目录…';
+      else el('feedback').textContent = data.catalogRestartDeferred ? '任务运行中，已刷新当前目录' : '配置目录已刷新';
+    } catch (error) {
+      if (token === panelToken && view === latestView) el('feedback').textContent = error.message;
+    } finally {
+      catalogRefresh = false;
+      controls();
+      scheduleRefresh();
+    }
+  }
+
   async function save() {
-    if (!token || (!defaultsMode && (!enabled || !project.value)) || saving || actionPending || balancePending) return;
+    if (!token || (!defaultsMode && (!enabled || !project.value)) || saving || actionPending || balancePending || catalogRefresh) return;
     const panelToken = token;
     const scope = project.value.startsWith('project:') ? { projectId: project.value.slice(8) } : { workspace: project.value.slice(10) };
     const args = { action: 'save', ...scope, model: model.value, effort: effort.value };
@@ -1010,7 +1074,7 @@
 
   async function commitBalance(value) {
     draggingBalance = false;
-    if (!token || saving || actionPending) return;
+    if (!token || saving || actionPending || catalogRefresh) return;
     queuedBalance = { panelToken: token, scope: defaultsMode ? 'defaults' : 'session', balance: value };
     if (balancePending) return;
     settingsVersion++;
@@ -1025,7 +1089,10 @@
           const data = await panelCall({ action: 'set_balance', scope, balance }, panelToken);
           if (token !== panelToken) continue;
           revision = data.revision;
-          el('actionFeedback').textContent = '';
+          const activeGear = balanceMeta(data.balance ?? balance);
+          el('actionFeedback').textContent = !defaultsMode && data.task?.draining
+            ? '已切至 ' + activeGear.level + ' ' + activeGear.label + '；新限制已生效，当前回合收尾中，点「中止」可立即停止'
+            : '';
           render(data);
         } catch (error) {
           if (token === panelToken) el('actionFeedback').textContent = error.message;
@@ -1041,7 +1108,7 @@
   }
 
   async function bindConversation() {
-    if (!token || hasConversation || !canMessage || actionPending || saving || balancePending) return;
+    if (!token || hasConversation || !canMessage || actionPending || saving || balancePending || catalogRefresh) return;
     const panelToken = token;
     actionPending = true;
     controls();
@@ -1057,7 +1124,7 @@
   }
 
   async function quickAction(action) {
-    if (!token || actionPending || saving || balancePending) return;
+    if (!token || actionPending || saving || balancePending || (catalogRefresh && action !== 'interrupt')) return;
     const panelToken = token;
     actionPending = true;
     latestView++;
@@ -1153,6 +1220,7 @@
     event.currentTarget.textContent = collapsed ? '展开顶栏' : '收起顶栏';
     event.currentTarget.setAttribute('aria-expanded', String(!collapsed));
   });
+  catalogRefreshButton.addEventListener('click', () => refreshCatalog());
   quotaRefresh.addEventListener('click', () => refresh(true));
   el('bindConversation').addEventListener('click', bindConversation);
   el('enable').addEventListener('click', () => quickAction('enable'));
@@ -1161,7 +1229,7 @@
   el('disable').addEventListener('click', () => quickAction('disable'));
 
   request('ui/initialize', {
-    appInfo: { name: 'AgyDex', version: '2.6.0' }, appCapabilities: {}, protocolVersion: '2026-01-26',
+    appInfo: { name: 'AgyDex', version: '2.6.1' }, appCapabilities: {}, protocolVersion: '2026-01-26',
   }).then(result => {
     canMessage = Boolean(result.hostCapabilities?.message);
     theme(result.hostContext);

@@ -27,10 +27,10 @@ const tools = [
     ui: { resourceUri: uri },
     'com.google.antigravity/ui': { entrypoints: [{ type: 'aux_pane', title: 'AgyDex' }] },
   }),
-  tool('panel_state', 'Read panel state, refresh quota, save session settings or global defaults, update participation, interrupt a turn, clear the thread binding, or toggle delegation.', {
+  tool('panel_state', 'Read panel state, refresh quota or Codex catalog, save session settings or global defaults, update participation, interrupt a turn, clear the thread binding, or toggle delegation.', {
     panelToken: text, action: list('view', 'save', 'save_defaults', 'enable', 'set_balance', 'interrupt', 'new_thread', 'disable'),
     projectId: text, workspace: text, model: text, effort: text, balance: integer, scope: list('session', 'defaults'),
-    revision: text, refreshQuota: flag,
+    revision: text, refreshQuota: flag, refreshCatalog: flag,
   }, ['panelToken'], { ui: { visibility: ['app'] } }),
   tool('task', 'Delegate routine tasks directly in an enabled conversation. Set majorAction for high-risk execution so Antigravity can enforce approval.', {
     mode: list('plan', 'execute', 'inspect', 'review'), prompt: text, usePlan: flag, majorAction: flag,
@@ -119,7 +119,7 @@ export function makeServer({ rpc, codex, store, tickets, html, quota }) {
           const entrypoints = extensions['com.google.antigravity/ui']?.entrypoints ?? [];
           host.auxPane = entrypoints.includes('aux_pane');
           result = {
-            protocolVersion, serverInfo: { name: 'AgyDex', version: '2.6.0' },
+            protocolVersion, serverInfo: { name: 'AgyDex', version: '2.6.1' },
             capabilities: { tools: {}, resources: {} },
           };
           break;

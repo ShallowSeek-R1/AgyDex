@@ -37,6 +37,17 @@ export function mergeConfig(defaults, config = {}) {
   };
 }
 
+export function markBindingStale(session) {
+  if (!session.binding) return false;
+  const { threadId } = session.binding;
+  session.staleThreads = [...new Set([threadId, ...(session.staleThreads ?? [])])].slice(0, 20);
+  session.binding.staleAfterNative = true;
+  // A draining sync turn must not clear a newer native interval, even across rebinding.
+  session.nativeRevision = Math.max(session.nativeRevision ?? 0, session.binding.nativeRevision ?? 0) + 1;
+  session.binding.nativeRevision = session.nativeRevision;
+  return true;
+}
+
 export function scopeKey({ workspace, cwd, projectId, roots }) {
   const directory = workspace || cwd;
   const paths = roots?.length ? roots : directory ? [directory] : [];
@@ -176,8 +187,22 @@ export class Store {
     this.db.prepare('INSERT OR REPLACE INTO sessions VALUES (?, ?)').run(session.id, JSON.stringify(session));
   }
 
+  boundSessions() {
+    return this.db.prepare("SELECT payload FROM sessions WHERE json_type(payload, '$.binding') = 'object'")
+      .all().map(row => JSON.parse(row.payload));
+  }
+
   active() {
     return this.db.prepare('SELECT payload FROM runs').all().map(row => JSON.parse(row.payload));
+  }
+
+  requestInterrupt(run) {
+    this.transaction(() => {
+      if (!this.db.prepare('SELECT 1 FROM runs WHERE id = ? AND owner = ?').get(run.id, run.owner)) return;
+      const session = this.get(run.owner);
+      session.interruptRunId = run.id;
+      this.put(session);
+    });
   }
 
   reserve(run, expectedGeneration) {
@@ -211,6 +236,7 @@ export class Store {
       const removed = this.db.prepare('DELETE FROM runs WHERE id = ?').run(run.id);
       if (!removed.changes) return;
       const session = this.get(run.owner);
+      if (session.interruptRunId === run.id) delete session.interruptRunId;
       session.last = { ...summary, id: run.id, threadId: run.threadId };
       if (run.scheduleId && session.schedule?.id === run.scheduleId && session.schedule.runId === run.id &&
           session.schedule.status === 'running') {

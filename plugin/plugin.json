@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "agydex",
   "displayName": "AgyDex",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "description": "Coordinate local Codex planning and execution from Antigravity, with session settings, approvals, and scheduled check-ins.",
   "logo": "assets/logo.png",
   "suggestedPrompts": [

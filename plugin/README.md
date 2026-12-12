@@ -1,4 +1,4 @@
-# AgyDex 2.6.0
+# AgyDex 2.6.1
 
 AgyDex connects an enabled Antigravity conversation to the local Codex App Server. It uses native sign-in and requires Node.js 22.13 or newer, the Codex CLI, and an Antigravity host with plugin hooks. The panel requires Antigravity App 2.34 or later with MCP Apps. AgyDex starts disabled in every conversation.
 
@@ -24,7 +24,7 @@ Use **保存默认配置** to save a preferred project, workspace, model, or rea
 | 4 仅审 | Antigravity also implements natively. Codex accepts only read-only `review`. |
 | 5 原生 | Antigravity handles the entire task natively. Codex accepts no delegation. |
 
-Switching to a gear that disallows an active run requests interruption. Gears 4 and 5 block schedule creation and resumption and pause existing schedules before another round.
+Switching gears blocks newly disallowed tasks and steering immediately. Submitted turns finish with their workspace locks held. Use **中止** or `/ad-exit` to stop a turn immediately. Gears 4 and 5 block schedule creation and resumption and pause existing schedules before another round.
 
 ## Audit and triage
 

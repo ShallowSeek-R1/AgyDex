@@ -258,10 +258,16 @@ async function antigravityUsage() {
 export class Quota {
   constructor(codex, { now = Date.now, readAntigravity = antigravityUsage } = {}) {
     Object.assign(this, { codex, now, readAntigravity });
+    this.codexGeneration = 0;
     this.sources = {
-      antigravity: { fetch: () => this.fetchAntigravity() },
-      codex: { fetch: () => this.fetchCodex() },
+      antigravity: { fetch: () => this.fetchAntigravity(), version: () => 0 },
+      codex: { fetch: () => this.fetchCodex(), version: () => this.codexGeneration },
     };
+    this.codex?.on?.('disconnected', () => {
+      this.codexGeneration += 1;
+      this.sources.codex.inFlight = undefined;
+      this.sources.codex.expiresAt = 0;
+    });
   }
 
   peek() {
@@ -300,10 +306,15 @@ export class Quota {
     const pending = [];
     for (const source of Object.values(this.sources)) {
       if (!source.inFlight && (forceRefresh || !source.data || this.now() >= source.expiresAt)) {
-        source.inFlight = new Promise(resolve => setImmediate(resolve)).then(() => source.fetch()).then(data => {
+        const version = source.version();
+        const task = new Promise(resolve => setImmediate(resolve)).then(() => source.fetch()).then(data => {
+          if (source.version() !== version) return;
           source.data = data;
           source.expiresAt = this.now() + cacheTtl;
-        }).finally(() => { source.inFlight = undefined; });
+        }).finally(() => {
+          if (source.inFlight === task) source.inFlight = undefined;
+        });
+        source.inFlight = task;
       }
       if (source.inFlight) pending.push(source.inFlight);
     }

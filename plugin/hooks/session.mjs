@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { AUDIT_GUIDANCE, balanceProfile } from '../bridge/balance.mjs';
-import { approvalDigest, digest, hostApprovalTtl, mergeConfig, openTickets, stateFolder, Store, validId } from '../bridge/store.mjs';
+import { AUDIT_GUIDANCE, balanceProfile, isRunAllowed } from '../bridge/balance.mjs';
+import { isTerminal } from '../bridge/turns.mjs';
+import { approvalDigest, digest, hostApprovalTtl, markBindingStale, mergeConfig, openTickets, stateFolder, Store, validId } from '../bridge/store.mjs';
 import { isMajorAction } from '../bridge/major-action.mjs';
 
 const commandPattern = /(?:^|[\s,，、。！？!?：:；;（(【\[])\/(ad(?:-(?:bar|plan|schedule|exit))?)(?=$|[\s,，、。！？!?：:；;）)】\]])/i;
@@ -36,10 +37,44 @@ function stripCommand(input, name) {
     .trim();
 }
 
+function gearState(store, owner, midTurn) {
+  const session = store.get(owner);
+  if (session.enabled !== true) return;
+  const config = mergeConfig(store.getDefaults(), session.config);
+  const profile = balanceProfile(config.balance);
+  const previousGear = session.lastNotifiedGear;
+  const gearChanged = previousGear !== profile.level;
+  if (midTurn && (previousGear === undefined || !gearChanged)) return;
+  const markStale = profile.level >= 4 && session.binding &&
+    (session.binding.staleAfterNative !== true || (previousGear && previousGear < 4));
+  return { session, config, profile, previousGear, gearChanged, markStale };
+}
+
+function gearHandoff({ session, profile, previousGear }, store) {
+  const notes = [];
+  if (previousGear && previousGear !== profile.level) {
+    if (previousGear >= 3 && profile.level <= 2) {
+      notes.push('Include a brief handoff in the first Codex delegation with the goal, settled decisions, and files edited natively.');
+    }
+    if (previousGear <= 3 && profile.level >= 4) {
+      notes.push('Check workspace status or diff before native edits if Codex recently changed files.');
+    }
+  }
+  const active = store.active().find(run => run.owner === session.id && run.generation === session.generation &&
+    run.submitted && session.interruptRunId !== run.id && !isTerminal(run.status) && !isRunAllowed(profile.balance, run.mode) &&
+    (!run.scheduleId || (session.schedule?.id === run.scheduleId && session.schedule.status === 'running')));
+  if (active) {
+    notes.push('Codex runId=' + JSON.stringify(active.id) + ' is draining. Poll it to a verified terminal state before overlapping work. ' +
+      'Use ask_question for any pending input or approvals and mention the turn is draining. Stop it if the user requests. Do not steer the draining run.');
+  }
+  return notes.length ? ' ' + notes.join(' ') : '';
+}
+
 export function delegationReminder(event, folder = stateFolder()) {
-  if (event.invocationNum !== 0 || !validId(event.conversationId)) return {};
+  if (!validId(event.conversationId) || !Number.isInteger(event.invocationNum) || event.invocationNum < 0) return {};
+  const midTurn = event.invocationNum > 0;
   const input = String(event.lastUserInput ?? '');
-  const commands = matchedCommands(commandText(input));
+  const commands = midTurn ? [] : matchedCommands(commandText(input));
   const hasExit = commands.includes('ad-exit');
   const hasBar = commands.includes('ad-bar');
   const hasDatabase = existsSync(path.join(folder, 'sessions.sqlite'));
@@ -47,7 +82,7 @@ export function delegationReminder(event, folder = stateFolder()) {
 
   let store;
   try {
-    if (hasDatabase || (!hasExit && hasBar)) store = new Store(folder);
+    if (hasDatabase || (!hasExit && hasBar)) store = new Store(folder, { readOnly: !hasExit && !hasBar });
     if (hasExit) {
       const { nativeTask, runId } = store?.transaction(() => {
         const session = store.get(event.conversationId);
@@ -88,6 +123,7 @@ export function delegationReminder(event, folder = stateFolder()) {
     if (hasBar) {
       store.transaction(() => {
         const session = store.get(event.conversationId);
+        if (session.barOpened && session.enabled) return;
         session.barOpened = true;
         if (!session.enabled) {
           session.enabled = true;
@@ -101,10 +137,39 @@ export function delegationReminder(event, folder = stateFolder()) {
         : 'User invoked /ad-bar (delegation is now enabled). Do NOT call read_file on SKILL.md. Immediately call agydex_bridge.bar({}) and reply in one concise sentence.';
     }
 
-    const session = store.get(event.conversationId);
-    if (session.enabled !== true) return {};
-    const { projectId, projectName, workspace, roots, model, effort, balance } = mergeConfig(store.getDefaults(), session.config);
-    const profile = balanceProfile(balance);
+    let gear = gearState(store, event.conversationId, midTurn);
+    if (!gear) return {};
+    let handoff = gearHandoff(gear, store);
+    if (gear.gearChanged || gear.markStale) {
+      try {
+        if (!hasBar) {
+          store.close();
+          store = undefined;
+          store = new Store(folder);
+        }
+        gear = store.transaction(() => {
+          const current = gearState(store, event.conversationId, midTurn);
+          if (!current) return;
+          handoff = gearHandoff(current, store);
+          if (current.gearChanged || current.markStale) {
+            current.session.lastNotifiedGear = current.profile.level;
+            if (current.markStale) markBindingStale(current.session);
+            store.put(current.session);
+          }
+          return current;
+        });
+      } catch {
+        // Deliver the read-only warning now and retry bookkeeping on the next invocation.
+      }
+      if (!gear) return {};
+    }
+    const { profile, config: { projectId, projectName, workspace, roots, model, effort } } = gear;
+    if (midTurn) {
+      const message = `AgyDex participation changed to gear ${profile.level}/5 (${profile.name}). ` +
+        (profile.nativeOnly ? 'Use native Antigravity tools for new work.' : 'Allowed task modes: ' + profile.allowedModes.join(', ') + '.') +
+        handoff;
+      return { injectSteps: [{ systemMessage: { systemMessage: message } }], terminationBehavior: '' };
+    }
     const settings = Object.entries({ project: projectName, workspace, model, effort, gear: `${profile.level}/5 (${profile.name})` })
       .filter(([, value]) => typeof value === 'string' && value)
       .map(([label, value]) => label + '=' + JSON.stringify(value));
@@ -114,12 +179,12 @@ export function delegationReminder(event, folder = stateFolder()) {
     const approvals = profile.allowedModes.includes('execute')
       ? ' Start routine in-scope execute and steer directly. Mark high-risk calls with majorAction: true for host approval.' : '';
     const message = (opening ? opening + ' ' : '') + (profile.nativeOnly
-      ? 'AgyDex is in native-only mode. ' + context + ' Make zero Codex calls for the request.'
+      ? 'AgyDex is in native-only mode. ' + context + ' Make zero Codex calls for new work.'
       : 'AgyDex delegation is ACTIVE for this conversation until /ad-exit. ' + context +
         ' Allowed agydex_bridge task modes: ' + profile.allowedModes.join(', ') +
         '. Apply this gear automatically without another /ad or explicit Codex mention.' + approvals +
         ' Use the built-in ask_question popup for Codex needs_user_input. Honor the answer and always pass sinceRevision to poll. ' +
-        AUDIT_GUIDANCE);
+        AUDIT_GUIDANCE) + handoff;
     return { injectSteps: [{ systemMessage: { systemMessage: message } }], terminationBehavior: '' };
   } catch {
     return {};

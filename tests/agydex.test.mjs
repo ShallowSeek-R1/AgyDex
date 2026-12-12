@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Store, digest, hostApprovalTtl, openTickets } from '../plugin/bridge/store.mjs';
+import { Store, digest, hostApprovalTtl, markBindingStale, openTickets } from '../plugin/bridge/store.mjs';
 import { Controller } from '../plugin/bridge/controller.mjs';
 import { Schedules } from '../plugin/bridge/schedules.mjs';
 import { answerRequest, describeRequest } from '../plugin/bridge/consent.mjs';
@@ -60,6 +60,9 @@ test('panel exposes five accessible gear stops and no quota tier badges', () => 
     BALANCE_LEVELS.map(gear => [gear.balance, gear.balance === DEFAULT_BALANCE, gear.level + ' ' + gear.label]));
   assert.doesNotMatch(html, /id="(?:agyShare|codexShare|agyPlan|codexPlan)"/);
   assert.match(html, /class="clash-ticks">(?:<span><\/span>){5}/);
+  assert.ok(html.includes('const activeGear = balanceMeta(data.balance ?? balance)'));
+  assert.ok(html.includes("'已切至 ' + activeGear.level + ' ' + activeGear.label + '；新限制已生效，当前回合收尾中，点「中止」可立即停止'"));
+  assert.match(html, /id="settings-title">Codex配置<\/h2>[\s\S]*?<button id="catalogRefresh" class="quiet" type="button" disabled>刷新<\/button>/);
 });
 
 function hostEvent(ticket, name, args, input = '') {
@@ -808,8 +811,8 @@ test('official fallback chooses the listed default for an unavailable native mod
   const f = fixture(t, { model: 'proxy-only' });
   const baseRequest = f.codex.request;
   f.codex.verifyWorkspace = async () => { f.codex.endpointMode = 'official_fallback'; };
-  f.codex.request = async (method, args) => method === 'model/list'
-    ? { data: [{ model: 'first-model' }, { model: 'official-default', isDefault: true }] } : baseRequest(method, args);
+  f.codex.request = async (method, args, options) => method === 'model/list'
+    ? { data: [{ model: 'first-model' }, { model: 'official-default', isDefault: true }] } : baseRequest(method, args, options);
   await f.controller.open(f.ticket('ad'), { mode: 'delegate' }, f.host);
   const run = await f.controller.task(f.ticket(), { mode: 'inspect', prompt: 'Read a file.' });
   assert.equal(run.status, 'running');
@@ -832,7 +835,7 @@ test('official fallback keeps a listed native model and reports unavailable offi
     f.codex.endpointMode = 'official_fallback';
     if (models) {
       const baseRequest = f.codex.request;
-      f.codex.request = (method, args) => method === 'model/list' ? Promise.resolve({ data: models }) : baseRequest(method, args);
+      f.codex.request = (method, args, options) => method === 'model/list' ? Promise.resolve({ data: models }) : baseRequest(method, args, options);
     }
     await f.controller.open(f.ticket('ad'), { mode: 'delegate' }, f.host);
     const run = await f.controller.task(f.ticket(), { mode: 'inspect', prompt: 'Read a file.' });
@@ -852,8 +855,8 @@ test('disconnect clears catalog data and backoff before a route change', async t
   const f = fixture(t);
   const baseRequest = f.codex.request;
   let model = 'old-route-model';
-  f.codex.request = (method, args) => method === 'model/list'
-    ? Promise.resolve({ data: [{ model }] }) : baseRequest(method, args);
+  f.codex.request = (method, args, options) => method === 'model/list'
+    ? Promise.resolve({ data: [{ model }] }) : baseRequest(method, args, options);
   assert.equal((await f.controller.catalog())[0].id, model);
   f.controller.modelError = 'old route error';
   f.controller.catalogRetryAt = f.controller.now() + 30_000;
@@ -870,16 +873,16 @@ test('an in-flight catalog from a disconnected route cannot replace the new cata
   const baseRequest = f.codex.request;
   const old = Promise.withResolvers();
   const started = Promise.withResolvers();
-  f.codex.request = (method, args) => {
-    if (method !== 'model/list') return baseRequest(method, args);
+  f.codex.request = (method, args, options) => {
+    if (method !== 'model/list') return baseRequest(method, args, options);
     started.resolve();
     return old.promise;
   };
   const stale = f.controller.catalog();
   await started.promise;
   f.codex.emit('disconnected');
-  f.codex.request = (method, args) => method === 'model/list'
-    ? Promise.resolve({ data: [{ model: 'new-route-model' }] }) : baseRequest(method, args);
+  f.codex.request = (method, args, options) => method === 'model/list'
+    ? Promise.resolve({ data: [{ model: 'new-route-model' }] }) : baseRequest(method, args, options);
   assert.equal((await f.controller.catalog())[0].id, 'new-route-model');
   old.resolve({ data: [{ model: 'old-route-model' }] });
   await assert.rejects(stale, /disconnected while loading the catalog/);
@@ -892,9 +895,9 @@ test('UI open and follow-up return pending data without waiting for catalog or q
   const models = Promise.withResolvers();
   const agy = Promise.withResolvers();
   const request = f.codex.request;
-  f.codex.request = async (method, params) => {
+  f.codex.request = async (method, params, options) => {
     if (method === 'model/list') await models.promise;
-    return request(method, params);
+    return request(method, params, options);
   };
   f.quota.readAntigravity = () => agy.promise;
   try {
@@ -966,7 +969,8 @@ test('task and panel expose live phases, unique changed files, thread ID, route,
   f.notification('item/commandExecution/requestApproval', { ...ids, command: 'example' }, 11);
   const waiting = await f.controller.panel({ panelToken });
   assert.equal(waiting.route, 'proxy');
-  assert.deepEqual(waiting.task, { status: 'waiting', phase: 'waiting', threadId: run.threadId, changedFilesCount: 2, interrupting: false });
+  assert.deepEqual(waiting.task, { status: 'waiting', phase: 'waiting', threadId: run.threadId, changedFilesCount: 2,
+    draining: false, interrupting: false });
   assert.deepEqual(waiting.codexUsage, { lastRequest: last, threadTotal: total, modelContextWindow: 1000, contextPercent: 25, cacheHitRate: 33.3 });
   await f.controller.interact(ticket, { runId: run.id, requestId: '11', decision: 'allow_session' });
   assert.deepEqual(f.replies.at(-1), { id: 11, result: { decision: 'accept' } });
@@ -1127,9 +1131,9 @@ test('named native profile is preserved on start, resume, and turn start', async
 test('read-only turns disable apps, MCP servers and plugins even if Windows readiness would fail', async t => {
   const f = fixture(t, { mcp_servers: { 'name.with.dot': { enabled: true } }, plugins: { 'example@local': { enabled: true } } });
   const request = f.codex.request;
-  f.codex.request = (name, args) => {
+  f.codex.request = (name, args, options) => {
     if (name === 'windowsSandbox/readiness') throw Error('Unexpected sandbox readiness check');
-    return request(name, args);
+    return request(name, args, options);
   };
   const ticket = f.ticket('ad');
   await f.controller.open(ticket, { mode: 'delegate' }, f.host);
@@ -1436,7 +1440,7 @@ test('MCP handshake exposes the panel and native user flows without requesting a
     },
   } });
   assert.equal(init.serverInfo.name, 'AgyDex');
-  assert.equal(init.serverInfo.version, '2.6.0');
+  assert.equal(init.serverInfo.version, '2.6.1');
   host.send({ method: 'notifications/initialized' });
   const list = await host.request('tools/list');
   const open = list.tools.find(tool => tool.name === 'bar');
@@ -1651,7 +1655,7 @@ test('bar lists named Codex projects from project/list and binds threads to proj
   const extra = path.join(path.dirname(f.cwd), 'extra-root');
   mkdirSync(extra, { recursive: true });
   const baseRequest = f.codex.request;
-  f.codex.request = async (name, args) => {
+  f.codex.request = async (name, args, options) => {
     if (name === 'project/list') {
       return {
         data: [{
@@ -1661,7 +1665,7 @@ test('bar lists named Codex projects from project/list and binds threads to proj
         }],
       };
     }
-    return baseRequest(name, args);
+    return baseRequest(name, args, options);
   };
   const emptyTicket = { command: 'ad-bar', owner: 'proj-owner', roots: [f.cwd, extra], cwd: f.cwd };
   const panel = await f.controller.open(emptyTicket, { mode: 'bar' }, f.host);
@@ -1686,8 +1690,9 @@ test('an unacknowledged turn is recovered from the matching persisted input with
   const f = fixture(t);
   const base = f.codex.request;
   let historical;
-  f.codex.request = async (method, args) => {
+  f.codex.request = async (method, args, options) => {
     if (method === 'turn/start' && !historical) {
+      options.beforeSend();
       historical = { id: 'recovered-turn', status: 'completed', items: [
         { id: 'server-message', type: 'userMessage', content: [{ ...args.input[0], text_elements: [] }] },
         { id: 'answer', type: 'agentMessage', text: 'verified result' },
@@ -1695,7 +1700,7 @@ test('an unacknowledged turn is recovered from the matching persisted input with
       throw Object.assign(Error('start acknowledgement timed out'), { uncertain: true });
     }
     if (method === 'thread/turns/list') return { data: [historical].filter(Boolean) };
-    return base(method, args);
+    return base(method, args, options);
   };
   await f.controller.open(f.ticket('ad'), { mode: 'delegate' }, f.host);
   const sent = await f.execute(f.ticket('ad'), 'original input');
@@ -1885,7 +1890,7 @@ test('five gear profiles normalize canonical values, tiers, and legacy percentag
   assert.deepEqual([70, 90, 100].map(balanceBlockReason), [null, 'audit_only', 'native_only']);
 });
 
-test('gear 5 interrupts active work and blocks native-only delegation', async t => {
+test('gear 5 drains submitted work and blocks new native-only delegation', async t => {
   const f = fixture(t);
   const ticket = f.ticket('ad-bar');
   const panel = await f.controller.open(ticket, { mode: 'bar' }, f.host);
@@ -1897,12 +1902,15 @@ test('gear 5 interrupts active work and blocks native-only delegation', async t 
   assert.equal(silent.balance, 100);
   assert.equal(silent.balanceProfile.tier, 'native_only');
   assert.equal(silent.balanceProfile.nativeOnly, true);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(f.calls.slice(callsBeforeSilent).some(call => call.name === 'turn/interrupt'), true);
+  assert.equal(silent.task.draining, true);
+  await f.controller.stopRevoked();
+  assert.equal(f.calls.slice(callsBeforeSilent).some(call => call.name === 'turn/interrupt'), false);
+  assert.equal(f.controller.store.active()[0].id, activeRun.id);
 
   const silentReminder = delegationReminder({ hookEventName: 'PreInvocation', invocationNum: 0, conversationId: 'first', lastUserInput: 'Inspect code' }, f.folder);
   const silentText = silentReminder.injectSteps[0].systemMessage.systemMessage;
   assert.match(silentText, /gear="5\/5 \(纯原生模式\)".*no delegation.*zero Codex calls/);
+  assert.ok(silentText.includes('runId=' + JSON.stringify(activeRun.id) + ' is draining'));
   assert.doesNotMatch(silentText, /Allowed agydex_bridge task modes/);
 
   const callsAtSilent = f.calls.length;
@@ -1916,6 +1924,9 @@ test('gear 5 interrupts active work and blocks native-only delegation', async t 
     action: 'create', intervalSeconds: 60, maxRounds: 1, goal: 'Check', scope: 'Read', criteria: ['ok'],
   }), /Antigravity 100% \/ Codex 0%/);
   assert.equal(f.calls.length, callsAtSilent);
+  f.complete(activeRun.threadId, activeRun.turnId);
+  assert.equal((await f.controller.poll(ticket, { runId: activeRun.id })).status, 'completed');
+  assert.deepEqual(f.controller.store.active(), []);
 
   await f.controller.panel({ panelToken: panel.panelToken, action: 'set_balance', balance: 50 });
   const created = await f.createSchedule(f.ticket('ad-schedule'), {
@@ -1978,19 +1989,23 @@ test('PreInvocation describes the allowed work and audit policy across all five 
   assert.match(opening.injectSteps[0].systemMessage.systemMessage, /call agydex_bridge.bar.*native-only mode/);
 });
 
-test('gear 3 interrupts inspection, blocks inspect and plan, and allows execute, steer, review, and legacy', async t => {
+test('gear 3 drains inspection, blocks inspect and plan, and allows execute, steer, review, and legacy', async t => {
   const f = fixture(t);
   const ticket = f.ticket('ad-bar');
   const { panelToken } = await f.controller.open(ticket, { mode: 'bar' }, f.host);
   const inspect = await f.controller.task(ticket, { mode: 'inspect', prompt: 'Inspect the source' });
   const updated = await f.controller.panel({ panelToken, action: 'save', workspace: f.cwd, balance: 70 });
   assert.equal(updated.balance, 70);
-  assert.ok(f.calls.some(call => call.name === 'turn/interrupt' && call.args.turnId === inspect.turnId));
+  assert.equal(updated.task.draining, true);
+  assert.equal(f.calls.some(call => call.name === 'turn/interrupt'), false);
   const count = f.calls.length;
   for (const mode of ['inspect', 'plan']) {
     await assert.rejects(f.controller.task(ticket, { mode, prompt: 'Read the source' }), /gear 3/);
   }
+  await assert.rejects(f.controller.steer(ticket, { runId: inspect.id, prompt: 'Read another file' }), /running Codex turn/);
+  await assert.rejects(f.execute(ticket, 'Edit the source'), /already owns/);
   assert.equal(f.calls.length, count);
+  f.complete(inspect.threadId, inspect.turnId);
   const execution = await f.execute(ticket, 'Edit the source');
   assert.equal(execution.status, 'running');
   assert.equal((await f.controller.steer(ticket, { runId: execution.id, prompt: 'Add a test' })).status, 'steered');
@@ -2001,13 +2016,14 @@ test('gear 3 interrupts inspection, blocks inspect and plan, and allows execute,
   assert.equal((await f.controller.legacy(ticket, { action: 'bind' })).status, 'needs_selection');
 });
 
-test('gear 4 interrupts execution and permits only read-only review and legacy clearing', async t => {
+test('gear 4 drains execution and permits only read-only review and legacy clearing', async t => {
   const f = fixture(t);
   const ticket = f.ticket('ad-bar');
   const { panelToken } = await f.controller.open(ticket, { mode: 'bar' }, f.host);
   const execution = await f.execute(ticket, 'Edit the source');
-  await f.controller.panel({ panelToken, action: 'set_balance', balance: 90 });
-  assert.ok(f.calls.some(call => call.name === 'turn/interrupt' && call.args.turnId === execution.turnId));
+  const updated = await f.controller.panel({ panelToken, action: 'set_balance', balance: 90 });
+  assert.equal(updated.task.draining, true);
+  assert.equal(f.calls.some(call => call.name === 'turn/interrupt'), false);
   const count = f.calls.length;
   for (const mode of ['inspect', 'plan', 'execute']) {
     await assert.rejects(f.controller.task(ticket, { mode, prompt: 'Inspect the source' }), /gear 4/);
@@ -2017,6 +2033,7 @@ test('gear 4 interrupts execution and permits only read-only review and legacy c
   assert.equal((await f.controller.legacy(ticket, { action: 'clear' })).status, 'cleared');
   assert.equal(f.controller.store.get(ticket.owner).binding, undefined);
   assert.equal(f.calls.length, count);
+  f.complete(execution.threadId, execution.turnId);
   const review = await f.controller.task(ticket, { mode: 'review' });
   assert.equal(review.status, 'running');
   const { args } = f.calls.findLast(call => call.name === 'thread/start');
@@ -2151,7 +2168,7 @@ test('Codex checks the send guard after connecting and before writing the RPC', 
   assert.deepEqual(calls, []);
 });
 
-test('global gear changes interrupt inheriting runs and preserve allowed session overrides', async t => {
+test('global gear changes drain inheriting runs and preserve allowed session overrides', async t => {
   const f = fixture(t);
   const inherited = f.ticket('ad-bar');
   const overridden = f.ticket('ad-bar', 'other');
@@ -2159,10 +2176,333 @@ test('global gear changes interrupt inheriting runs and preserve allowed session
   await f.controller.open(overridden, { mode: 'bar' }, f.host);
   f.controller.change(overridden.owner, state => { state.config.balance = 50; });
   const inspect = await f.controller.task(inherited, { mode: 'inspect', prompt: 'Read the source' });
+  const bound = await f.controller.task(overridden, { mode: 'inspect', prompt: 'Read the source' });
+  f.complete(bound.threadId, bound.turnId);
   const review = await f.controller.task(overridden, { mode: 'review' });
   await f.controller.panel({ panelToken, action: 'save_defaults', balance: 100 });
+  await f.controller.stopRevoked();
+  assert.deepEqual(f.calls.filter(call => call.name === 'turn/interrupt'), []);
+  const draining = await f.controller.poll(inherited, { runId: inspect.id });
+  assert.equal(draining.draining, true);
+  assert.equal(draining.effectiveGear, 5);
+  const unaffected = await f.controller.poll(overridden, { runId: review.id });
+  assert.equal(unaffected.status, 'running');
+  assert.equal(unaffected.draining, undefined);
+  assert.equal(f.controller.store.get(overridden.owner).binding.staleAfterNative, undefined);
+  assert.equal(f.controller.store.get(inherited.owner).binding.staleAfterNative, true);
+  const exit = await f.controller.exit(f.ticket('ad-exit'));
+  assert.equal(exit.status, 'exited');
   assert.deepEqual(f.calls.filter(call => call.name === 'turn/interrupt').map(call => call.args.turnId), [inspect.turnId]);
-  assert.equal((await f.controller.poll(overridden, { runId: review.id })).status, 'running');
+});
+
+test('draining turns retain workspace locks, accept pending approvals, and allow explicit interruption', async t => {
+  const f = fixture(t);
+  const ticket = f.ticket('ad-bar');
+  const { panelToken } = await f.controller.open(ticket, { mode: 'bar' }, f.host);
+  const run = await f.execute(ticket, 'Edit the source');
+  const other = f.ticket('ad', 'other');
+  await f.controller.open(other, { mode: 'delegate' }, f.host);
+  f.notification('item/completed', { threadId: run.threadId, turnId: run.turnId,
+    item: { id: 'change', type: 'fileChange', status: 'completed', changes: [{ path: 'source.mjs' }] } });
+  f.notification('item/commandExecution/requestApproval', {
+    threadId: run.threadId, turnId: run.turnId, command: 'run checks', cwd: f.cwd,
+  }, 11);
+  const { task } = await f.controller.panel({ panelToken, action: 'set_balance', balance: 90 });
+  assert.equal(task.draining, true);
+  const { draining, effectiveGear, effectiveGearName, changedFiles } =
+    await f.controller.poll(ticket, { runId: run.id });
+  assert.deepEqual({ draining, effectiveGear, effectiveGearName, changedFiles },
+    { draining: true, effectiveGear: 4, effectiveGearName: '仅审计', changedFiles: ['source.mjs'] });
+  await assert.rejects(f.execute(other, 'Edit the same workspace'), /already owns/);
+  await assert.rejects(f.execute(ticket, 'Start another edit'), /gear 4/);
+  await assert.rejects(f.controller.steer(ticket, { runId: run.id, prompt: 'Continue' }), /gear 4/);
+  const pending = await f.controller.interact(ticket, { runId: run.id });
+  assert.equal(pending.status, 'needs_user_input');
+  assert.equal(pending.draining, true);
+  assert.equal(pending.effectiveGear, 4);
+  const answered = await f.controller.interact(ticket, { runId: run.id, requestId: pending.requestId, decision: 'allow' });
+  assert.equal(answered.status, 'running');
+  assert.equal(answered.draining, true);
+  assert.deepEqual(f.replies, [{ id: 11, result: { decision: 'accept' } }]);
+  assert.equal(f.calls.some(call => call.name === 'turn/interrupt'), false);
+  await f.controller.panel({ panelToken, action: 'interrupt' });
+  assert.equal(f.calls.filter(call => call.name === 'turn/interrupt').length, 1);
+  assert.equal((await f.controller.poll(ticket, { runId: run.id })).status, 'interrupted');
+  assert.deepEqual(f.controller.store.active(), []);
+});
+
+test('submitted runs keep draining when acknowledged or recovered after a gear switch', async t => {
+  for (const acknowledgement of ['normal', 'late', 'reconciled']) await t.test(acknowledgement, async t => {
+    const f = fixture(t);
+    const ticket = f.ticket('ad-bar');
+    const { panelToken } = await f.controller.open(ticket, { mode: 'bar' }, f.host);
+    f.codex.workerPid = process.pid;
+    const request = f.codex.request;
+    const sent = Promise.withResolvers();
+    const response = Promise.withResolvers();
+    let historical;
+    let onLateResult;
+    f.codex.request = async (method, args, options) => {
+      if (method === 'turn/start') {
+        options.beforeSend();
+        onLateResult = options.onLateResult;
+        historical = { id: 'delayed-turn', status: 'inProgress', items: [
+          { id: args.clientUserMessageId, type: 'userMessage', content: args.input },
+        ] };
+        sent.resolve();
+        return response.promise;
+      }
+      if (method === 'thread/turns/list') return { data: [historical] };
+      return request(method, args, options);
+    };
+    const starting = f.execute(ticket, 'Edit the source');
+    await Promise.race([sent.promise, starting.then(() => assert.fail('Turn was never submitted'))]);
+    try {
+      assert.equal(f.controller.store.active()[0].submitted, true);
+      await f.controller.panel({ panelToken, action: 'set_balance', balance: 100 });
+    } finally {
+      if (acknowledgement === 'normal') response.resolve({ turn: historical });
+      else response.reject(Object.assign(Error('Acknowledgement timed out'), { uncertain: true }));
+    }
+    const first = await starting;
+    if (acknowledgement === 'late') onLateResult({ turn: historical });
+    const running = await f.controller.poll(ticket, { runId: first.id });
+    assert.equal(running.status, 'running');
+    assert.equal(running.draining, true);
+    assert.equal(f.calls.some(call => call.name === 'turn/interrupt'), false);
+    f.complete(running.threadId, running.turnId);
+    assert.equal((await f.controller.poll(ticket, { runId: first.id })).status, 'completed');
+  });
+});
+
+test('a gear switch at the RPC send boundary aborts an unsent task or review', async t => {
+  for (const [mode, method, balance] of [['execute', 'turn/start', 90], ['review', 'review/start', 100]]) {
+    await t.test(mode, async t => {
+      const f = fixture(t);
+      const ticket = f.ticket('ad-bar');
+      const { panelToken } = await f.controller.open(ticket, { mode: 'bar' }, f.host);
+      const request = f.codex.request;
+      const reachedSend = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      f.codex.request = async (name, args, options) => {
+        if (name === method) {
+          reachedSend.resolve();
+          await release.promise;
+        }
+        return request(name, args, options);
+      };
+      const pending = f.controller.task(ticket, { mode, prompt: 'Check the source' });
+      try {
+        await Promise.race([reachedSend.promise, pending.then(() => assert.fail('Task never reached send guard'))]);
+        assert.equal(f.controller.store.active()[0].submitted, undefined);
+        const { task } = await f.controller.panel({ panelToken, action: 'set_balance', balance });
+        assert.equal(task.draining, false);
+      } finally {
+        release.resolve();
+      }
+      assert.equal((await pending).status, 'interrupted');
+      assert.equal(f.calls.some(call => ['turn/start', 'review/start', 'turn/interrupt'].includes(call.name)), false);
+      assert.deepEqual(f.controller.store.active(), []);
+    });
+  }
+});
+
+test('resumed threads sync after native gears until a sync succeeds, without adding notices to the timeline', async t => {
+  const f = fixture(t);
+  const ticket = f.ticket('ad-bar');
+  const { panelToken } = await f.controller.open(ticket, { mode: 'bar' }, f.host);
+  const store = f.controller.store;
+  const binding = () => store.get(ticket.owner).binding;
+  const setBalance = balance => f.controller.panel({ panelToken, action: 'set_balance', balance });
+  const original = await f.execute(ticket, 'Original task');
+  f.complete(original.threadId, original.turnId);
+  await f.controller.panel({ panelToken, action: 'save', workspace: f.cwd, balance: 90 });
+  assert.equal(binding().staleAfterNative, true);
+  assert.equal(binding().threadId, original.threadId);
+  await setBalance(50);
+
+  const resume = async prompt => {
+    const run = await f.execute(ticket, prompt);
+    assert.equal(run.threadId, original.threadId);
+    const text = f.calls.findLast(call => call.name === 'turn/start').args.input[0].text;
+    assert.match(text, /^\[Context Sync\].*Inspect current disk files or git status\/diff/s);
+    assert.ok(text.endsWith('\n\n' + prompt));
+    assert.equal(store.get(ticket.owner).timeline.findLast(item => item.source === 'Antigravity').text, prompt);
+    assert.equal(store.active()[0].contextSyncSent, true);
+    return run;
+  };
+  let run = await resume('Retry one');
+  f.notification('turn/completed', { threadId: run.threadId, turn: { id: run.turnId, status: 'failed' } });
+  assert.equal(binding().staleAfterNative, true);
+  run = await resume('Retry two');
+  await f.controller.panel({ panelToken, action: 'interrupt' });
+  assert.equal((await f.controller.poll(ticket, { runId: run.id })).status, 'interrupted');
+  assert.equal(binding().staleAfterNative, true);
+  run = await resume('Retry three');
+  await setBalance(100);
+  await setBalance(50);
+  f.complete(run.threadId, run.turnId);
+  assert.equal(binding().staleAfterNative, true, 'a later native transition needs a fresh sync');
+  run = await resume('Retry four');
+  f.complete(run.threadId, run.turnId);
+  assert.equal(binding().staleAfterNative, undefined);
+  await f.execute(ticket, 'Follow-up');
+  assert.equal(f.calls.findLast(call => call.name === 'turn/start').args.input[0].text, 'Follow-up');
+  assert.ok(store.get(ticket.owner).timeline.every(entry => !entry.text.includes('[Context Sync]')));
+});
+
+test('the owning watchdog cancels pending work when another bridge changes inherited defaults', async t => {
+  const f = fixture(t);
+  const ticket = f.ticket('ad');
+  await f.controller.open(ticket, { mode: 'delegate' }, f.host);
+  const other = new Store(f.folder);
+  f.cleanup.push(() => other.close());
+  const waiting = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  f.codex.verifyWorkspace = () => {
+    waiting.resolve();
+    return release.promise;
+  };
+  const pending = f.execute(ticket, 'Edit the source');
+  await waiting.promise;
+  other.setDefaults({ balance: 100 });
+  await f.controller.stopRevoked();
+  // Even a switch back before the RPC resumes must not resurrect the cancelled run.
+  other.setDefaults({ balance: 50 });
+  release.resolve();
+  assert.equal((await pending).status, 'interrupted');
+  assert.equal(f.calls.some(call => ['turn/start', 'review/start'].includes(call.name)), false);
+  assert.deepEqual(other.active(), []);
+});
+
+test('another bridge can explicitly interrupt a draining turn through SQLite', async t => {
+  const f = fixture(t);
+  const ticket = f.ticket('ad');
+  await f.controller.open(ticket, { mode: 'delegate' }, f.host);
+  const run = await f.execute(ticket, 'Edit the source');
+  const store = new Store(f.folder);
+  f.cleanup.push(() => store.close());
+  const other = new Controller({ codex: new EventEmitter(), store });
+  const { panelToken } = other.issuePanelToken(ticket, {});
+  const changed = await other.panel({ panelToken, action: 'set_balance', balance: 100 });
+  assert.equal(changed.task.draining, true);
+  const interrupted = await other.panel({ panelToken, action: 'interrupt' });
+  assert.equal(interrupted.task.interrupting, true);
+  assert.equal(store.active()[0].id, run.id);
+  f.notification('item/started', { threadId: run.threadId, turnId: run.turnId, item: { id: 'edit', type: 'fileChange' } });
+  await f.controller.stopRevoked();
+  assert.deepEqual(f.calls.filter(call => call.name === 'turn/interrupt').map(call => call.args.turnId), [run.turnId]);
+  assert.equal((await f.controller.poll(ticket, { runId: run.id })).status, 'interrupted');
+  assert.equal(store.get(ticket.owner).interruptRunId, undefined);
+  assert.deepEqual(store.active(), []);
+});
+
+test('first slash command establishes a gear baseline for a mid-turn draining warning', async t => {
+  const f = fixture(t);
+  const ticket = f.ticket('ad');
+  const event = { conversationId: ticket.owner, lastUserInput: '/ad Edit the source' };
+  assert.deepEqual(delegationReminder({ ...event, invocationNum: 0 }, f.folder), {});
+  await f.controller.open(ticket, { mode: 'delegate' }, f.host);
+  assert.equal(f.controller.store.get(ticket.owner).lastNotifiedGear, 2);
+  const run = await f.execute(ticket, 'Edit the source');
+  f.controller.store.setDefaults({ balance: 100 });
+  const result = delegationReminder({ ...event, invocationNum: 1 }, f.folder);
+  const message = result.injectSteps[0].systemMessage.systemMessage;
+  assert.match(message, /gear 5\/5.*native Antigravity/);
+  assert.ok(message.includes('runId=' + JSON.stringify(run.id) + ' is draining'));
+  assert.deepEqual(delegationReminder({ ...event, invocationNum: 2 }, f.folder), {});
+});
+
+test('rebinding a stale legacy thread preserves its sync obligation until success', async t => {
+  const f = fixture(t);
+  const ticket = f.ticket('ad');
+  await f.controller.open(ticket, { mode: 'delegate' }, f.host);
+  const { panelToken } = f.controller.issuePanelToken(ticket, {});
+  const bind = threadId => f.controller.legacy(ticket, { action: 'bind', threadId });
+  await bind('thread-a');
+  for (const balance of [90, 100, 50]) await f.controller.panel({ panelToken, action: 'set_balance', balance });
+  await bind('thread-b');
+  assert.deepEqual(f.controller.store.get(ticket.owner).staleThreads, ['thread-a']);
+  await bind('thread-a');
+  const run = await f.execute(ticket, 'Resume original task');
+  assert.equal(run.threadId, 'thread-a');
+  assert.match(f.calls.findLast(call => call.name === 'turn/start').args.input[0].text, /^\[Context Sync\]/);
+  f.complete(run.threadId, run.turnId);
+  const session = f.controller.store.get(ticket.owner);
+  assert.deepEqual(session.staleThreads, []);
+  assert.equal(session.binding.staleAfterNative, undefined);
+});
+
+test('poll revisions track entering, changing, and leaving draining while unchanged polls stay compact', async t => {
+  const f = fixture(t);
+  const ticket = f.ticket('ad-bar');
+  const { panelToken } = await f.controller.open(ticket, { mode: 'bar' }, f.host);
+  const run = await f.execute(ticket, 'Edit the source');
+  let revision = run.revision;
+  const poll = () => f.controller.poll(ticket, { runId: run.id, sinceRevision: revision });
+  for (const [balance, level] of [[100, 5], [90, 4], [50, undefined]]) {
+    await f.controller.panel({ panelToken, action: 'set_balance', balance });
+    const snapshot = await poll();
+    assert.equal(snapshot.unchanged, undefined);
+    assert.equal(snapshot.effectiveGear, level);
+    assert.equal(Boolean(snapshot.draining), Boolean(level));
+    assert.equal(snapshot.revision, revision + 1);
+    revision = snapshot.revision;
+    assert.deepEqual(await poll(), { id: run.id, status: 'running', revision, unchanged: true });
+  }
+});
+
+test('a bookkeeping failure still emits the draining warning and retries next invocation', async t => {
+  const f = fixture(t);
+  const ticket = f.ticket('ad');
+  await f.controller.open(ticket, { mode: 'delegate' }, f.host);
+  const run = await f.execute(ticket, 'Edit the source');
+  f.controller.store.setDefaults({ balance: 100 });
+  const hook = invocationNum => delegationReminder({ conversationId: ticket.owner, invocationNum }, f.folder);
+  const put = t.mock.method(Store.prototype, 'put', () => { throw Error('database is locked'); });
+  const warning = hook(1).injectSteps[0].systemMessage.systemMessage;
+  assert.match(warning, /gear 5\/5/);
+  assert.ok(warning.includes('runId=' + JSON.stringify(run.id) + ' is draining'));
+  assert.equal(f.controller.store.get(ticket.owner).lastNotifiedGear, 2);
+  put.mock.restore();
+  assert.equal(hook(2).injectSteps[0].systemMessage.systemMessage, warning);
+  assert.equal(f.controller.store.get(ticket.owner).lastNotifiedGear, 5);
+  assert.deepEqual(hook(3), {});
+});
+
+test('PreInvocation records cross-turn and mid-turn gear handoffs only on changes', async t => {
+  const f = fixture(t);
+  const ticket = f.ticket('ad');
+  const store = f.controller.store;
+  await f.controller.open(ticket, { mode: 'delegate' }, f.host);
+  const run = await f.execute(ticket, 'Edit the source');
+  const event = { invocationNum: 0, conversationId: ticket.owner };
+  const hook = invocationNum => delegationReminder({ ...event, invocationNum }, f.folder);
+  const message = result => result.injectSteps[0].systemMessage.systemMessage;
+  const writes = t.mock.method(Store.prototype, 'put');
+  assert.deepEqual(hook(1), {});
+  assert.equal(writes.mock.callCount(), 0);
+  assert.match(message(hook(0)), /gear="2\/5/);
+  assert.equal(store.get(ticket.owner).lastNotifiedGear, 2);
+  assert.equal(writes.mock.callCount(), 0);
+  store.setDefaults({ balance: 90 });
+  const mid = message(hook(1));
+  assert.match(mid, /gear 4\/5.*Allowed task modes: review/);
+  assert.match(mid, /Check workspace status or diff before native edits/);
+  assert.ok(mid.includes('runId=' + JSON.stringify(run.id) + ' is draining'));
+  assert.equal(store.get(ticket.owner).binding.staleAfterNative, true);
+  assert.equal(store.get(ticket.owner).lastNotifiedGear, 4);
+  assert.equal(writes.mock.callCount(), 1);
+  assert.deepEqual(hook(2), {});
+  assert.match(message(hook(0)), /is draining/);
+  assert.equal(writes.mock.callCount(), 1);
+  store.setDefaults({ balance: 50 });
+  assert.match(message(hook(0)), /first Codex delegation with the goal, settled decisions, and files edited natively/);
+  assert.equal(store.get(ticket.owner).lastNotifiedGear, 2);
+  assert.equal(writes.mock.callCount(), 2);
+  assert.deepEqual(delegationReminder({ ...event, conversationId: 'disabled' }, f.folder), {});
+  assert.deepEqual(hook(1), {});
+  assert.equal(writes.mock.callCount(), 2);
 });
 
 test('gears 4 and 5 block schedule creation and resumption and pause tick and result', async t => {
@@ -2191,13 +2531,35 @@ test('gears 4 and 5 block schedule creation and resumption and pause tick and re
     f.advance(60_000);
     const run = await schedule({ action: 'tick', wake: resumed.wake });
     assert.equal(run.status, 'running');
+    await setBalance(balance);
+    assert.equal((await f.controller.poll(ticket, { runId: run.id })).draining, true);
+    assert.deepEqual(await schedule({ action: 'result', runId: run.id }), { status: 'running' });
+    assert.equal(f.calls.some(call => call.name === 'turn/interrupt'), false);
     const report = { outcome: 'continue', checks: [], summary: 'More work' };
     f.complete(run.threadId, run.turnId, JSON.stringify(report));
-    await setBalance(balance);
     assert.deepEqual(await schedule({ action: 'result', runId: run.id }), { status: 'paused', reason, report });
     assert.equal(f.controller.store.get(ticket.owner).schedule.pauseReason, reason);
     assert.equal(f.controller.store.get(ticket.owner).schedule.wake, resumed.wake);
   });
+});
+
+test('schedule cancellation still interrupts a submitted draining round', async t => {
+  const f = fixture(t);
+  const ticket = f.ticket('ad-schedule');
+  await f.controller.open(ticket, { mode: 'schedule' }, f.host);
+  const { panelToken } = await f.controller.open(f.ticket('ad-bar'), { mode: 'bar' }, f.host);
+  const schedule = args => f.schedule.handle(ticket, args);
+  const created = await f.createSchedule(ticket, {
+    intervalSeconds: 60, goal: 'Check tests', scope: 'Read', criteria: ['green'],
+  });
+  await schedule({ action: 'armed', wake: created.wake, nativeTaskId: 'timer' });
+  f.advance(60_000);
+  const run = await schedule({ action: 'tick', wake: created.wake });
+  await f.controller.panel({ panelToken, action: 'set_balance', balance: 90 });
+  assert.equal((await f.controller.poll(ticket, { runId: run.id })).draining, true);
+  assert.equal((await schedule({ action: 'cancel' })).status, 'cancelled');
+  assert.deepEqual(f.calls.filter(call => call.name === 'turn/interrupt').map(call => call.args.turnId), [run.turnId]);
+  assert.equal((await f.controller.poll(ticket, { runId: run.id })).status, 'interrupted');
 });
 
 test('verified done schedules finalize after switching to gear 4 or 5', async t => {
@@ -2356,11 +2718,11 @@ test('PreInvocation /ad-exit delegates terminal verification when Codex still ow
 test('conversation effort can opt out and a model override does not inherit effort from another model', async t => {
   const f = fixture(t, { model: 'missing-model' });
   const baseRequest = f.codex.request;
-  f.codex.request = (method, args) => method === 'model/list'
+  f.codex.request = (method, args, options) => method === 'model/list'
     ? Promise.resolve({ data: [
       { model: 'model-1', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] },
       { model: 'other-model', isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
-    ] }) : baseRequest(method, args);
+    ] }) : baseRequest(method, args, options);
   f.controller.store.setDefaults({ workspace: f.cwd, model: 'model-1', effort: 'high' });
   const ticket = f.ticket('ad-bar');
   const initial = await f.controller.open(ticket, { mode: 'bar' }, f.host);
@@ -2457,7 +2819,7 @@ test('project catalog follows cursors, deduplicates projects and stops at a cycl
   const f = fixture(t);
   const seen = [];
   const record = id => ({ id, name: 'Example', roots: [{ path: f.cwd }, f.cwd] });
-  const cycling = { async request(name, args) {
+  const cycling = { async request(name, args, options) {
     assert.equal(name, 'project/list');
     assert.equal(args.limit, 50);
     seen.push(args.cursor);
@@ -2664,4 +3026,280 @@ test('direct entrypoints stay defaults-only even with a live conversation, and h
   assert.equal(bound.structuredContent.balance, 10);
   assert.deepEqual(bound.structuredContent.timeline, []);
   assert.equal(f.controller.store.get(current.owner).enabled, true);
+});
+
+test('Codex restarts app-server when model catalog, config, or CLI binary changes while idle', async () => {
+  const home = path.resolve('codex-home-fixture');
+  const catalogFile = path.resolve(home, 'custom-models.json');
+  const configFile = path.join(home, 'config.toml');
+  const cacheFile = path.join(home, 'models_cache.json');
+  let binary = '/bin/codex-v1';
+  const stamps = new Map([
+    [binary, '100:10'],
+    [configFile, '100:20'],
+    [cacheFile, '100:30'],
+    [catalogFile, '100:40'],
+  ]);
+  const launches = [];
+  const probes = [];
+  const codex = new Codex({
+    codexHome: home,
+    resolveBinary: () => binary,
+    statFile: file => stamps.get(file) ?? null,
+    probe: async endpoint => { probes.push(endpoint); return true; },
+  });
+  codex.launch = async (overrides = []) => {
+    const rpc = new EventEmitter();
+    rpc.close = () => { rpc.closed = true; rpc.emit('closed'); };
+    rpc.request = async method => method === 'account/read'
+      ? { account: { type: 'chatgpt' } }
+      : { config: { model_catalog_json: 'custom-models.json' } };
+    launches.push({ rpc, overrides, binary: codex.binary });
+    return { rpc };
+  };
+  try {
+    await codex.connect();
+    assert.equal(launches.length, 1);
+    assert.equal(codex.hasCatalogChanged(), false);
+    assert.equal(await codex.refreshRoute(), false);
+    assert.deepEqual(probes, []);
+
+    stamps.set(catalogFile, '200:55');
+    assert.equal(codex.hasCatalogChanged(), true);
+    assert.equal(await codex.refreshRoute(() => false), false);
+    assert.equal(launches.length, 1);
+    assert.equal(await codex.refreshRoute(() => true), true);
+    assert.equal(launches.length, 2);
+    assert.equal(codex.hasCatalogChanged(), false);
+
+    binary = '/bin/codex-v2';
+    stamps.set(binary, '300:15');
+    assert.equal(codex.hasCatalogChanged(), true);
+    assert.equal(await codex.refreshRoute(), true);
+    assert.equal(launches.length, 3);
+    assert.equal(launches[2].binary, '/bin/codex-v2');
+
+    assert.equal(await codex.refreshRoute(() => true, { forceRestart: true }), true);
+    assert.equal(launches.length, 4);
+    assert.deepEqual(probes, []);
+  } finally {
+    codex.close();
+  }
+});
+
+test('panel_state refreshes Codex catalog automatically on disk change and manually via refreshCatalog', async t => {
+  const f = fixture(t);
+  let version = 1;
+  let diskChanged = false;
+  const routeCalls = [];
+  const baseRequest = f.codex.request;
+  f.codex.hasCatalogChanged = () => diskChanged;
+  f.codex.refreshRoute = async (guard, options) => {
+    const canReconnect = guard();
+    routeCalls.push({ canReconnect, forceRestart: Boolean(options?.forceRestart) });
+    if (canReconnect && (diskChanged || options?.forceRestart)) {
+      diskChanged = false;
+      f.codex.emit('disconnected');
+      return true;
+    }
+    return false;
+  };
+  f.codex.request = async (name, args, options) => {
+    if (name === 'model/list') {
+      const data = [{ model: 'gpt-5', displayName: 'GPT-5', isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }];
+      if (version >= 2) data.unshift({ model: 'gpt-6-new', displayName: 'GPT-6 New', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] });
+      if (version >= 3) data.unshift({ model: 'gpt-7-fresh', displayName: 'GPT-7 Fresh', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] });
+      return { data };
+    }
+    return baseRequest(name, args, options);
+  };
+
+  const bar = f.ticket('ad-bar');
+  const opened = await f.controller.open(bar, { mode: 'bar' }, f.host);
+  await f.controller.catalog(true);
+  const initial = await f.controller.panel({ panelToken: opened.panelToken, action: 'view' });
+  assert.deepEqual(initial.models.map(m => m.id), ['gpt-5']);
+  assert.deepEqual(routeCalls, []);
+
+  // Automatic background refresh when catalog file changes on disk
+  version = 2;
+  diskChanged = true;
+  await f.controller.panel({ panelToken: opened.panelToken, action: 'view', revision: initial.revision });
+  await f.controller.catalogInFlight;
+  const afterAuto = await f.controller.panel({ panelToken: opened.panelToken, action: 'view' });
+  assert.deepEqual(afterAuto.models.map(m => m.id), ['gpt-6-new', 'gpt-5']);
+  assert.deepEqual(routeCalls, [{ canReconnect: true, forceRestart: false }]);
+
+  // Manual Codex config refresh forces restart and returns updated models even with same revision
+  version = 3;
+  const afterManual = await f.controller.panel({
+    panelToken: opened.panelToken, action: 'view', revision: afterAuto.revision, refreshCatalog: true,
+  });
+  assert.equal(afterManual.unchanged, undefined);
+  assert.equal(afterManual.catalogRestartDeferred, undefined);
+  assert.deepEqual(afterManual.models.map(m => m.id), ['gpt-7-fresh', 'gpt-6-new', 'gpt-5']);
+  assert.deepEqual(routeCalls.at(-1), { canReconnect: true, forceRestart: true });
+
+  // Active run defers app-server restart but still refreshes catalog safely
+  const run = await f.controller.task(f.ticket('ad'), { mode: 'inspect', prompt: 'Check status' });
+  const whileBusy = await f.controller.panel({ panelToken: opened.panelToken, action: 'view', refreshCatalog: true });
+  assert.equal(whileBusy.catalogRestartDeferred, true);
+  assert.deepEqual(whileBusy.models.map(m => m.id), ['gpt-7-fresh', 'gpt-6-new', 'gpt-5']);
+  f.complete(run.threadId, run.turnId);
+});
+
+test('panel_state refreshQuota refreshes models even without a previous catalog error', async t => {
+  const f = fixture(t);
+  let listCalls = 0;
+  const baseRequest = f.codex.request;
+  f.codex.request = async (name, args, options) => {
+    if (name === 'model/list') {
+      listCalls += 1;
+      return { data: [{ model: listCalls > 1 ? 'gpt-updated' : 'gpt-initial', displayName: 'GPT', isDefault: true, supportedReasoningEfforts: [] }] };
+    }
+    return baseRequest(name, args, options);
+  };
+  const opened = await f.controller.openDirect(f.host);
+  await f.controller.catalog(true);
+  assert.deepEqual(f.controller.models.map(m => m.id), ['gpt-initial']);
+  await f.controller.panel({ panelToken: opened.panelToken, action: 'view', refreshQuota: true });
+  await f.controller.catalogInFlight;
+  assert.deepEqual(f.controller.models.map(m => m.id), ['gpt-updated']);
+});
+
+test('Codex detects startup-window config edits and native binary replacements behind a wrapper', async () => {
+  const home = path.resolve('codex-home-startup-fixture');
+  const configFile = path.join(home, 'config.toml');
+  const wrapper = '/usr/local/bin/codex';
+  const payload = '/usr/local/lib/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex';
+  const stamps = new Map([
+    [wrapper, '100:10'],
+    [payload, '100:500'],
+    [configFile, '100:20'],
+  ]);
+  const launches = [];
+  let mutateDuringStartup = true;
+  const codex = new Codex({
+    codexHome: home,
+    resolveBinary: () => wrapper,
+    binaryTargets: binary => [binary, payload],
+    statFile: file => stamps.get(file) ?? null,
+    probe: async () => true,
+  });
+  codex.launch = async () => {
+    const rpc = new EventEmitter();
+    rpc.close = () => { rpc.closed = true; rpc.emit('closed'); };
+    rpc.request = async method => {
+      if (method === 'account/read' && mutateDuringStartup) {
+        mutateDuringStartup = false;
+        stamps.set(configFile, '200:25');
+      }
+      return method === 'account/read' ? { account: { type: 'chatgpt' } } : { config: {} };
+    };
+    launches.push(rpc);
+    return { rpc };
+  };
+  try {
+    await codex.connect();
+    assert.equal(codex.hasCatalogChanged(), true);
+    assert.equal(await codex.refreshRoute(), true);
+    assert.equal(launches.length, 2);
+    assert.equal(codex.hasCatalogChanged(), false);
+
+    // Replace only the native payload behind an unchanged wrapper path/stat
+    stamps.set(payload, '300:600');
+    assert.equal(codex.hasCatalogChanged(), true);
+    assert.equal(await codex.refreshRoute(), true);
+    assert.equal(launches.length, 3);
+  } finally {
+    codex.close();
+  }
+});
+
+test('Quota invalidates in-flight Codex reads on disconnect instead of caching disconnect errors', async () => {
+  const codex = new EventEmitter();
+  let calls = 0;
+  let pendingReject;
+  codex.request = method => {
+    if (method === 'account/rateLimits/read') {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise((_, reject) => { pendingReject = reject; });
+      }
+      return Promise.resolve({ rateLimits: { planType: 'plus', primary: { usedPercent: 20, windowDurationMins: 300 } } });
+    }
+    return Promise.resolve({ account: { type: 'chatgpt' } });
+  };
+  const quota = new Quota(codex, {
+    readAntigravity: async () => ({ status: 'SUCCESS', command: { data: { groups: [{ name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: 0.9 }] }] } } }),
+  });
+  const firstRead = quota.read({ waitMs: 0 });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  codex.emit('disconnected');
+  pendingReject(Error('RPC disconnected.'));
+  await firstRead;
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(quota.peek()?.codex?.error, null);
+
+  const second = await quota.read({ waitMs: 2_000 });
+  assert.equal(second.codex.available, true);
+  assert.equal(second.codex.primary.remainingPercent, 80);
+});
+
+test('panel interrupt propagates remote persistence failures and unverified polls advance draining revisions', async t => {
+  const f = fixture(t);
+  const bar = f.ticket('ad-bar');
+  const ad = f.ticket('ad');
+  const { panelToken } = await f.controller.open(bar, { mode: 'bar' }, f.host);
+  const run = await f.execute(ad, 'Edit module');
+  assert.equal(run.status, 'running');
+
+  // Simulate another bridge calling panel('interrupt') when SQLite requestInterrupt throws
+  const peer = new Controller({ codex: f.codex, store: f.controller.store, quota: f.quota });
+  const peerOpen = await peer.open(bar, { mode: 'bar' }, f.host);
+  const origRequestInterrupt = f.controller.store.requestInterrupt;
+  f.controller.store.requestInterrupt = () => { throw Error('SQLITE_BUSY: database is locked'); };
+  try {
+    await assert.rejects(
+      peer.panel({ panelToken: peerOpen.panelToken, action: 'interrupt' }),
+      /SQLITE_BUSY/
+    );
+  } finally {
+    f.controller.store.requestInterrupt = origRequestInterrupt;
+  }
+
+  // Unverified run draining revisions: 90 -> 50 -> 90 must advance revision each transition
+  const live = f.controller.current.get(ad.owner);
+  live.status = 'unverified';
+  f.controller.store.update(f.controller.record(live));
+  const baseRequest = f.codex.request;
+  f.codex.request = async (name, args, options) => {
+    if (name === 'thread/read') throw Error('temporary network issue');
+    return baseRequest(name, args, options);
+  };
+  await f.controller.panel({ panelToken, action: 'set_balance', balance: 90 });
+  const drained = await f.controller.poll(ad, { runId: run.id });
+  assert.equal(drained.status, 'unverified');
+  assert.equal(drained.draining, true);
+  await f.controller.panel({ panelToken, action: 'set_balance', balance: 50 });
+  const restored = await f.controller.poll(ad, { runId: run.id, sinceRevision: drained.revision });
+  assert.equal(restored.unchanged, undefined);
+  assert.equal(restored.draining, undefined);
+  assert.ok(restored.revision > drained.revision);
+  await f.controller.panel({ panelToken, action: 'set_balance', balance: 90 });
+  const drainedAgain = await f.controller.poll(ad, { runId: run.id, sinceRevision: restored.revision });
+  assert.equal(drainedAgain.unchanged, undefined);
+  assert.equal(drainedAgain.draining, true);
+  assert.ok(drainedAgain.revision > restored.revision);
+});
+
+test('markBindingStale keeps session nativeRevision monotonic across legacy A->B->A rebinding', () => {
+  const session = { binding: { cwd: '/repo', threadId: 'thread-a' } };
+  assert.equal(markBindingStale(session), true);
+  assert.equal(session.binding.nativeRevision, 1);
+  // Switch to thread B, then rebind thread A and re-enter native mode
+  session.binding = { cwd: '/repo', threadId: 'thread-b' };
+  session.binding = { cwd: '/repo', threadId: 'thread-a', staleAfterNative: true, nativeRevision: session.nativeRevision };
+  assert.equal(markBindingStale(session), true);
+  assert.equal(session.binding.nativeRevision, 2);
 });

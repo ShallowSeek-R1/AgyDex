@@ -7,7 +7,7 @@
 **Sail to plan, hull to ship — a clean, lightweight collaboration plugin bridging Google Antigravity and local OpenAI Codex.**
 
 <p>
-  <img src="https://img.shields.io/badge/version-2.6.0-c65d3b?style=flat-square" alt="Version 2.6.0" />
+  <img src="https://img.shields.io/badge/version-2.6.1-c65d3b?style=flat-square" alt="Version 2.6.1" />
   <img src="https://img.shields.io/badge/Antigravity-%E2%89%A52.34-3b6e8c?style=flat-square" alt="Antigravity >= 2.34" />
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A522.13-267352?style=flat-square" alt="Node.js >= 22.13" />
   <img src="https://img.shields.io/badge/license-MIT-30364e?style=flat-square" alt="MIT License" />
@@ -33,7 +33,7 @@
 ## Panel Preview
 
 <p align="center">
-  <img src="docs/images/workspace-preview.png" alt="Google Antigravity chat alongside AgyDex v2.6.0 side panel" width="100%" />
+  <img src="docs/images/workspace-preview.png" alt="Google Antigravity chat alongside AgyDex v2.6.1 side panel" width="100%" />
   <br />
   <sub><b>Workspace Showcase</b> · Antigravity main conversation and audit triage on the left; live AgyDex 5-gear control, dual-provider quota rings, and collaboration stream on the right</sub>
 </p>
@@ -158,7 +158,7 @@ Antigravity orchestrates and reviews while Codex reads, edits, and tests inside 
 - Choose **1 全权** to delegate exploration, planning, edits, and testing to Codex when conserving Antigravity quota.
 - Choose **3 执审** to handle exploration and planning in Antigravity while reserving Codex strictly for execution and review.
 - Choose **4 仅审** for an independent Codex review while Antigravity implements and triages findings natively.
-- Choose **5 原生** to work entirely in Antigravity. The bridge requests interruption of any active Codex run and blocks new delegation.
+- Choose **5 原生** to work in Antigravity. New delegation is blocked immediately. Wait for any submitted turn to finish before starting overlapping work, or use **中止** to interrupt it.
 
 ### 3. Plan Before Implementing
 ```text
@@ -177,7 +177,7 @@ When idle, the `PreInvocation` hook disables delegation immediately with zero ex
 ## Development & Verification
 
 ```bash
-# Run the full automated test suite (135 tests, offline, disposable SQLite & mocked RPC)
+# Run the full automated test suite (159 tests, offline, disposable SQLite & mocked RPC)
 node --test tests/agydex.test.mjs
 
 # Validate plugin manifest, hooks, skills, and MCP config

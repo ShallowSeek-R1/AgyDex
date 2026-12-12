@@ -7,7 +7,7 @@
 **风帆掌舵，船体航行 —— 在 Google Antigravity 中无缝协同本地 OpenAI Codex**
 
 <p>
-  <img src="https://img.shields.io/badge/version-2.6.0-c65d3b?style=flat-square" alt="Version 2.6.0" />
+  <img src="https://img.shields.io/badge/version-2.6.1-c65d3b?style=flat-square" alt="Version 2.6.1" />
   <img src="https://img.shields.io/badge/Antigravity-%E2%89%A52.34-3b6e8c?style=flat-square" alt="Antigravity >= 2.34" />
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A522.13-267352?style=flat-square" alt="Node.js >= 22.13" />
   <img src="https://img.shields.io/badge/license-MIT-30364e?style=flat-square" alt="MIT License" />
@@ -57,7 +57,7 @@
 
 ## 五档参与度与审计闭环
 
-点击面板顶部挡位按钮或拖动对波滑块即可实时切换分工，按两边额度灵活分配 Token 消耗（切换至权限更低挡位时，桥接层会自动中止不合规的运行中回合）：
+点击面板顶部挡位按钮或拖动滑块即可切换分工。新挡位立即限制新的委派和补充指令，已提交的回合会保留工作区锁直至收尾：
 
 | 挡位 | Antigravity 职责 | Codex 职责 | 桥接层硬拦截 | 典型适用场景 |
 | --- | --- | --- | --- | --- |
@@ -169,7 +169,7 @@ agy plugin list
 - **Antigravity 额度紧张**：选择 **1 全权**，把代码阅读、检索、规划、改动和验证交给 Codex，最大程度降低反重力 Token 消耗。
 - **希望省 Codex 额度同时保执行**：选择 **3 执审**，由 Antigravity 原生完成调研与规划，Codex 仅承担编码执行与审计。
 - **只需要 Codex 提供第二意见**：选择 **4 仅审**，由 Antigravity 原生实现并核实审计发现。
-- **暂时完全使用原生工具**：选择 **5 原生**。桥接会请求中止活动回合，并拦截新的 Codex 委派。
+- **暂时完全使用原生工具**：选择 **5 原生**。等活动回合收尾后再继续重叠工作，也可以点击 **中止** 立即停止回合。
 
 ### 示例 3：复杂需求先规划再执行
 
@@ -221,7 +221,7 @@ AgyDex/
 │   ├── ui/panel.html        # 零外部依赖单文件 MCP App 侧栏面板
 │   ├── rules/AGENTS.md      # 协同行为规范
 │   └── skills/              # /ad、/ad-bar、/ad-plan、/ad-schedule、/ad-exit 技能定义
-├── tests/agydex.test.mjs    # 135 项全链路自动化测试（无外网依赖）
+├── tests/agydex.test.mjs    # 159 项全链路自动化测试（无外网依赖）
 ├── docs/images/             # 脱敏桌面联动图与浅/深色面板预览图
 ├── ACCEPTANCE.md            # 桌面端与 Codex App Server 验收清单
 └── LICENSE                  # MIT License
